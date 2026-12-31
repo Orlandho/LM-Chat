@@ -3,8 +3,23 @@
 """How the agent is doing, for whoever asks: a person, or a program that watches a server (LMCHAT-106).
 
 ``StatusProbe`` finds out when it is asked, and never in the background. For the model it asks its server
-for the list of models, which costs nothing, and waits ``STATUS_TIMEOUT_S`` at most. A server that answers
-but gives no such list may still work: that is ``ModelState.UNKNOWN``, and not connected.
+for the list of models, which costs nothing, and waits ``STATUS_TIMEOUT_S`` at most.
+
+What the list says about the model (LMCHAT-167)
+    A server that is there can still have no answer to give: the model was deleted, or none is loaded. So
+    the list itself counts, and not only that there is one. How much it says depends on the server
+    (``why_not_listed``, looked up on 2026-12-25):
+
+    - LM Studio lists what it can answer with: all that was downloaded, or only what is loaded if its user
+      turned loading on demand off. Ollama lists all its models, but not always those of its cloud.
+    - vLLM, LiteLLM, OpenRouter, OpenAI, Anthropic and Gemini can answer to a name that they do not list: an
+      alias, another page of the list, a route. llama.cpp answers to any name. There, a name that is missing
+      is only a reason to look (``Doubt.NOT_LISTED``).
+    - A server that answers and gives no list may work too (``Doubt.NO_LIST``).
+    - Some of the internet give their list to everybody, and want a key for a message. So without a key the
+      list says nothing (``Doubt.NO_KEY``). That a key is wrong, such a server says only to a message.
+
+    No message is held back for any of this: the user can send, and the answer is the better witness.
 
 The host adds what only it knows: whether a turn runs, and whether there are changes that are not saved.
 """
@@ -12,15 +27,16 @@ The host adds what only it knows: whether a turn runs, and whether there are cha
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
 
-from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.errors import ConfigError, LMChatError, ProviderError, ProviderErrorCause, ProviderErrorKind
 from ..domain.events import StreamError
 from ..domain.values import JsonObject
-from ..providers.base import ChatProvider
+from ..providers.base import ChatProvider, ModelInfo, is_listed, was_cut_off
+from ..tools._text import quote_line
 from ..tools.mcp import McpHub, McpServerState
 from .activity import short_line
 
@@ -35,6 +51,27 @@ _NO_LIST = frozenset(
         ProviderErrorKind.UNKNOWN,
     }
 )
+_MAX_NAME = 80
+_NO_KEY = "there is no key for its server, and most of them want one for a message"
+_NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
+"""In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
+
+
+class NoModelsError(ConfigError):
+    """The server answers and lists no model that can chat. One can appear later."""
+
+
+class ModelMissingError(NoModelsError):
+    """The server lists its models, and the one that LM Chat uses is not there. It can come back."""
+
+
+class Doubt(StrEnum):
+    """Why nobody knows whether the server of the model has it."""
+
+    NO_LIST = "no list"
+    NOT_LISTED = "not listed"
+    NO_KEY = "no key"
+    """It gives its list to everybody, and LM Chat has no key for it. Most servers want one for a message."""
 
 
 def has_no_list(error: ProviderError) -> bool:
@@ -42,14 +79,54 @@ def has_no_list(error: ProviderError) -> bool:
     return error.kind in _NO_LIST or error.status == HTTPStatus.NOT_IMPLEMENTED
 
 
+def is_no_word_on_the_model(error: ProviderError) -> bool:
+    """Whether ``error``, of ``ChatProvider.list_models``, says nothing about a message to the model.
+
+    Some servers have no list, and some keys may chat and not see it: HTTP 403, or 401 with a cause.
+    """
+    if never_got_there(error):
+        return False
+    return has_no_list(error) or is_not_allowed(error)
+
+
+def is_not_allowed(error: ProviderError | StreamError) -> bool:
+    """Whether ``error`` says that the server knows the key, which may not do this."""
+    return error.status == HTTPStatus.FORBIDDEN or error.cause is ProviderErrorCause.NOT_ALLOWED
+
+
 def is_unreachable(error: ProviderError | StreamError) -> bool:
     """Whether ``error`` says that nobody answered: the server is off, or it is not at that address.
 
-    Any answer, also a refusal or an error of the server, says that it is there.
+    Any answer, also a refusal or an error of the server, says that it is there. So does half an answer: then
+    nobody knows whether it still is.
     """
+    if was_cut_off(error):
+        return False
     if error.kind is ProviderErrorKind.TIMEOUT:
         return error.status is None  # else a server that is there waited in vain for another one
     return error.kind is ProviderErrorKind.NETWORK
+
+
+def can_chat(model: str) -> bool:
+    """Whether ``model`` can, as far as its name says. Some servers list those for search and speech too."""
+    return not any(word in model.casefold() for word in _NO_CHAT)
+
+
+def why_not_listed(
+    models: Sequence[ModelInfo], model: str, *, own_server: bool
+) -> NoModelsError | Doubt | None:
+    """What the list of a server says against ``model``, or None if it is there (see the module docstring).
+
+    ``own_server``: it is one of the user or of their network, where an empty list means what it says.
+    """
+    if is_listed(models, model):
+        return None
+    if not models:
+        return NoModelsError("the server lists no models") if own_server else Doubt.NOT_LISTED
+    of_ollama = any(entry.in_ollama for entry in models) and not model.endswith(("cloud", ":cloud"))
+    if of_ollama or any(entry.in_lm_studio for entry in models):
+        return ModelMissingError(f"the model {quote_line(model, _MAX_NAME)} is not in the list of the server")
+    return Doubt.NOT_LISTED
 
 
 def never_got_there(error: ProviderError | StreamError) -> bool:
@@ -61,11 +138,27 @@ def never_got_there(error: ProviderError | StreamError) -> bool:
 
 
 class ModelState(StrEnum):
-    """Whether the server of the model answers."""
+    """Whether the server of the model answers, and has the model."""
 
     CONNECTED = "connected"
     NOT_CONNECTED = "not_connected"
+    NO_MODEL = "no_model"
+    """The server answers, and does not have the model."""
     UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class Look:
+    """What one question to the server of the model found.
+
+    ``error`` is why a message would get no answer now, and ``doubt`` why nobody can tell. Without both, the
+    server has the model.
+    """
+
+    error: LMChatError | None = None
+    doubt: Doubt | None = None
+    why: str = ""
+    """Some words about either, on one line. The server can have said them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,11 +200,21 @@ class StatusProbe:
     """Finds the state of one agent graph (``app.compose.Services``)."""
 
     def __init__(
-        self, provider: ChatProvider, model: str, hub: McpHub | None, *, timeout_s: float = STATUS_TIMEOUT_S
+        self,
+        provider: ChatProvider,
+        model: str,
+        hub: McpHub | None,
+        *,
+        own_server: bool = True,
+        has_key: bool = True,
+        timeout_s: float = STATUS_TIMEOUT_S,
     ) -> None:
         self._provider = provider
         self._model = model
         self._hub = hub
+        self._own_server = own_server
+        self.has_no_key = not own_server and not has_key
+        """Whether a server of the internet gets no key, so that its list says nothing about a message."""
         self._timeout_s = timeout_s
 
     @property
@@ -131,29 +234,39 @@ class StatusProbe:
         starting = tuple(server.name for server in self.mcp_servers if server.starting)
         return AgentStatus(connection, why, self._model, servers, turn_running, unsaved_changes, starting)
 
-    async def unreachable(self) -> ProviderError | None:
-        """Why nobody can reach the server of the model, or None if it answers, whatever it says.
+    async def look(self, timeout_s: float | None = None) -> Look:
+        """Ask the server whether it has the model. It raises nothing for a server that is down.
 
-        For a host that is about to say that the user can send a message.
+        For a host that is about to say that the user can send a message. ``timeout_s`` None is that of the
+        constructor.
         """
-        error = await self._error()
-        return error if error is not None and (is_unreachable(error) or never_got_there(error)) else None
+        look = await self._ask_for_the_list(self._timeout_s if timeout_s is None else timeout_s)
+        if look.error is None and self.has_no_key:
+            return Look(doubt=Doubt.NO_KEY, why=_NO_KEY)
+        return look
+
+    async def _ask_for_the_list(self, wait_s: float) -> Look:
+        try:
+            async with asyncio.timeout(wait_s):
+                models = await self._provider.list_models()
+        except TimeoutError:
+            text = f"no answer in {wait_s:g} s"
+            return Look(ProviderError(ProviderErrorKind.TIMEOUT, text, retryable=True), why=text)
+        except ProviderError as exc:
+            why = short_line(exc.message)
+            if is_no_word_on_the_model(exc):
+                return Look(doubt=Doubt.NO_LIST, why=f"its server gives no list of models: {why}")
+            return Look(exc, why=why)
+        found = why_not_listed(models, self._model, own_server=self._own_server)
+        if isinstance(found, Doubt):
+            return Look(doubt=found, why="the list of its server does not have it")
+        return Look(found, why="" if found is None else short_line(str(found)))
 
     async def _connection(self) -> tuple[ModelState, str]:
-        error = await self._error()
-        if error is None:
+        look = await self.look()
+        if look.doubt is not None:
+            return ModelState.UNKNOWN, look.why
+        if look.error is None:
             return ModelState.CONNECTED, ""
-        state = ModelState.UNKNOWN if has_no_list(error) else ModelState.NOT_CONNECTED
-        return state, short_line(error.message)
-
-    async def _error(self) -> ProviderError | None:
-        """What is wrong when the server is asked for its models."""
-        try:
-            async with asyncio.timeout(self._timeout_s):
-                await self._provider.list_models()
-        except TimeoutError:
-            text = f"no answer in {self._timeout_s:g} s"
-            return ProviderError(ProviderErrorKind.TIMEOUT, text, retryable=True)
-        except ProviderError as exc:
-            return exc
-        return None
+        state = ModelState.NO_MODEL if isinstance(look.error, NoModelsError) else ModelState.NOT_CONNECTED
+        return state, look.why

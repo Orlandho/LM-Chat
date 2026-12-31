@@ -77,7 +77,10 @@ def test_the_list_of_the_tools_already_follows_the_file(tmp_path: Path, usual: P
         assert listed(server) == [*READ_TOOLS, *CHANGE_TOOLS]
         usual.unlink()  # without a file nothing is allowed
         assert listed(server) == READ_TOOLS
+        told = text_of(call(server, "apply_scene_ops", ops=[CREATE_CRATE]))
+        assert "which allowed changes, is not there any more" in told  # and not that the user turned it off
         ends(server)
+    assert f"there is no file {usual} now" in log_of(tmp_path)
 
 
 @pytest.mark.parametrize("start", ["off", "no file", "broken"])
@@ -89,6 +92,9 @@ def test_a_setting_that_goes_on_waits_for_the_next_start(tmp_path: Path, usual: 
     arguments = ["-m", MODULE, "--stage", str(copy_example(tmp_path))]
     with idle_server(tmp_path, arguments) as server:
         assert listed(server) == READ_TOOLS
+        if start == "broken":  # it is not a permission that the user did not give (LMCHAT-167)
+            told = text_of(call(server, "apply_scene_ops", ops=[CREATE_CRATE]))
+            assert told.startswith("This server is read-only, because the settings file of LM Chat cannot be")
         for save_on_exit in (False, True):  # a second change of the file is no second line
             allow(usual, allow_writes=True, save_on_exit=save_on_exit)
             refused = call(server, "apply_scene_ops", ops=[CREATE_CRATE])

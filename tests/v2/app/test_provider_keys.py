@@ -685,7 +685,7 @@ def test_settings_that_cannot_be_read_stop_a_change_of_a_key(
 
 
 def test_a_key_follows_its_profile_to_another_name(store: SettingsStore, keys: ProviderKeys) -> None:
-    _write(store.path, _v2(name="Work"))
+    _write(store.path, {**_v2(name="Work"), "active_profile": "Work"})
     stale = _entry(STORED)
     _write(keys.path, {"keys": {"Mine": _entry(), "Work": stale, "Other": _entry(NEW)}})
     keys.rename("Mine", "Work")

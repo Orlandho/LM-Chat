@@ -1145,10 +1145,10 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
     (notice,) = app.view.notices()
     assert "could not be read and was moved to" in str(notice)
 
-    def denied(_self: Path, _pattern: str) -> list[Path]:
+    def denied(_self: Path) -> list[Path]:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(Path, "glob", denied)
+    monkeypatch.setattr(Path, "iterdir", denied)
     app.controller.refresh_sessions()
     assert str(app.view.notices()[-1]).startswith("Chat history could not be read: cannot list ")
     assert app.view.listed == (other.current.id,)

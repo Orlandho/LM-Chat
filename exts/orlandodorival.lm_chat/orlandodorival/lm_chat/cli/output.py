@@ -18,6 +18,8 @@ script can follow a turn. Every object has a ``type``:
   ``turn_finished``): the request failed before any output and is sent again after the wait;
 - ``temperature_left_out``: ``model`` and ``temperature``: the model does not take the temperature of the
   settings, so the request is sent again without it, and so are the later ones;
+- ``another_model_answered``: ``model``, which the settings name, and ``answered``, which the server used
+  in its place. LM Studio does that when it has another one loaded;
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
   or also with long tool results of this turn cut (2). The later requests of the turn too.
@@ -41,12 +43,15 @@ script can follow a turn. Every object has a ``type``:
   ``content_filter`` or ``context_window``), ``error`` (null, or ``kind``, ``message``,
   ``status``). A turn that Ctrl-C cancelled has one, with the reason ``stopped`` and before
   ``cancelled``, only if a call that can change something had started;
-- ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
-  (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
-  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person. While an MCP server
-  is still starting, ``mcp_servers_starting`` has its name;
+- ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected``, ``no_model`` when the
+  server answers and does not have the model, or ``unknown``), ``why`` (what is wrong, or empty),
+  ``model``, ``mcp_servers`` (an object: the name of each one, and whether it runs), ``turn_running``,
+  ``unsaved_changes`` and ``message``, the same for a person. While an MCP server is still starting,
+  ``mcp_servers_starting`` has its name;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``settings``, ``not_sent``, ``error``,
-  ``info``, each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
+  ``info``, ``model``, each with a ``message`` and sometimes a ``path``. ``model`` comes before the first
+  message if the server of the model is off, or may not have it, and once in a turn if the model sends
+  nothing for a while. ``not_saved`` has ``changes`` too, how many
   are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C). ``settings``
   comes before a turn when the settings changed: what counts now, and what waits for the next start.
   ``not_sent`` has the ``text`` of a message whose turn did not start, because the new settings gave no
@@ -58,12 +63,14 @@ Strings are escaped to ASCII, so the stream is safe on any console encoding.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Protocol, TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
     LONGEST_ANSWER,
     AgentEvent,
+    AnotherModelAnswered,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
@@ -72,6 +79,7 @@ from ..agent.events import (
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
+    another_model_text,
     answer_notice,
     left_out_text,
     retry_text,
@@ -123,6 +131,8 @@ class TextOutput(EventSink):
     def __init__(self, out: TextIO, err: TextIO) -> None:
         self._out = out
         self._err = err
+        self.explain: Callable[[StreamError], str] | None = None
+        """Says in one sentence what an error of the model's server means. ``cli.main`` sets it."""
         self._mid_line = False
         self._after_cr = False
 
@@ -144,6 +154,8 @@ class TextOutput(EventSink):
                 self.notice("retry", f"[{retry_text(event)}]")
             case TemperatureLeftOut():
                 self.notice("temperature", f"[{left_out_text(event)}]")
+            case AnotherModelAnswered():
+                self.notice("another_model", f"[{another_model_text(event)}]")
             case HistoryShortened():
                 self.notice("shortened", f"[{shortened_text(event)}]")
             case TurnFinished():
@@ -169,6 +181,8 @@ class TextOutput(EventSink):
         if note is not None:
             self._line(note)
         if event.error is not None:
+            if self.explain is not None:
+                self._err.write(f"{clean(self.explain(event.error))}\n")
             self._err.write(f"[provider error ({event.error.kind.value}): {clean(event.error.message)}]\n")
             if event.error.kind is ProviderErrorKind.OUTPUT_LIMIT:
                 self._err.write(f"[You can change that limit with {LONGEST_ANSWER}.]\n")
@@ -224,6 +238,8 @@ def event_json(event: AgentEvent) -> JsonObject:
             }
         case TemperatureLeftOut(model=model, temperature=temperature):
             payload = {"type": "temperature_left_out", "model": model, "temperature": temperature}
+        case AnotherModelAnswered(model=model, answered=answered):
+            payload = {"type": "another_model_answered", "model": model, "answered": answered}
         case HistoryShortened(step=step, error=error, results=results, turns=turns):
             payload = {
                 "type": "history_shortened",

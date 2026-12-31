@@ -16,7 +16,7 @@ import json
 import logging
 import signal
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,6 +25,7 @@ import pytest
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
+from orlandodorival.lm_chat.app.slow_answer import SlowAnswers
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
     EXIT_ERROR,
@@ -506,6 +507,119 @@ def test_provider_error_exits_with_1(tmp_path: Path) -> None:
     assert run.untouched
 
 
+class Listing(FakeProvider):
+    """A server that lists ``models``, or answers with an error when it is asked for them."""
+
+    def __init__(self, *scripts: Script, models: Sequence[ModelInfo] | ProviderError = ()) -> None:
+        super().__init__(*scripts)
+        self.models = models
+
+    async def list_models(self) -> tuple[ModelInfo, ...]:
+        if isinstance(self.models, ProviderError):
+            raise self.models
+        return tuple(self.models)
+
+
+_DOWN = ProviderError(ProviderErrorKind.NETWORK, "cannot connect", retryable=True)
+
+
+@pytest.mark.parametrize(
+    ("models", "said"),
+    [
+        (
+            _DOWN,
+            "Not ready: Nobody answered at 127.0.0.1:9: look at the address, and whether the server runs. "
+            "(cannot connect)",
+        ),
+        (
+            (ModelInfo("other", in_lm_studio=True),),
+            'Not ready: 127.0.0.1:9 does not have the model "m-1": choose another one in the '
+            "settings, or load it there.",
+        ),
+        (
+            (),
+            "Not ready: 127.0.0.1:9 answered, but it has no model: load one there first.",
+        ),
+        (
+            (ModelInfo("other"),),
+            '127.0.0.1:9 does not list the model "m-1", so look at its name if no answer comes.',
+        ),
+        ((ModelInfo("m-1"),), ""),
+    ],
+    ids=["off", "missing", "empty", "not listed", "ready"],
+)
+def test_before_the_first_message_the_repl_says_what_is_wrong(
+    tmp_path: Path, models: Sequence[ModelInfo] | ProviderError, said: str
+) -> None:
+    """The user can go on all the same (LMCHAT-167)."""
+    run = Run(tmp_path, Listing(text_round("Hi."), models=models), stdin=Terminal("Hello\n/quit\n"))
+    assert run() == EXIT_OK
+    before, _, _ = run.err.getvalue().partition("you>")
+    assert before.rstrip().splitlines()[-1] == (said or "Type a request, /help for commands, /quit to exit.")
+    assert "Hi." in run.out.getvalue()
+
+
+def test_what_is_wrong_before_the_first_message_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, Listing(models=_DOWN), stdin=io.StringIO("/quit\n"))
+    assert run("--json") == EXIT_OK
+    session, trouble = run.json_lines()
+    assert (session["type"], trouble["type"]) == ("session", "model")
+    assert str(trouble["message"]).startswith("Not ready: Nobody answered at 127.0.0.1:9")
+
+
+def test_a_script_is_not_told_twice(tmp_path: Path) -> None:
+    """With ``--prompt``, the turn says it, and nobody waits for a question first."""
+    run = Run(tmp_path, Listing(*[error_round()] * 9, models=_DOWN))
+    assert run("--prompt", "Hello") == EXIT_ERROR
+    assert "Not ready" not in run.err.getvalue()
+
+
+def test_an_error_of_the_server_is_said_in_plain_words_too(tmp_path: Path) -> None:
+    rejected = StreamError(ProviderErrorKind.AUTH, "HTTP 401: no", 401)
+    run = Run(tmp_path, FakeProvider([rejected]))
+    assert run("--prompt", "Hello") == EXIT_ERROR
+    lines = run.err.getvalue().splitlines()
+    assert lines[-2:] == [
+        "127.0.0.1:9 wants a key, and there is none.",
+        "[provider error (auth): HTTP 401: no]",
+    ]
+
+
+def test_a_model_that_takes_long_is_said_once_for_each_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow() -> AsyncIterator[StreamEvent]:
+        await asyncio.sleep(0.2)
+        for event in rounds.pop(0):
+            yield event
+
+    rounds = [tool_round(("c1", "no_such_tool", "{}")), text_round("Hi."), text_round("Again.")]
+    monkeypatch.setattr(SlowAnswers.__init__, "__kwdefaults__", {"wait_s": 0.02})
+    run = Run(tmp_path, FakeProvider(slow, slow, slow), stdin=Terminal("Hello\nAnd again\n/quit\n"))
+    assert run() == EXIT_OK
+    assert rounds == []
+    said = "[The model has sent nothing for a while: it can be busy, or still loading. Ctrl-C ends the wait.]"
+    assert run.err.getvalue().count(said) == 2  # once for each message
+
+
+def test_an_answer_of_another_model_is_said_once(tmp_path: Path) -> None:
+    """LM Studio answers any name with the only model that it has loaded (LMCHAT-167)."""
+
+    def by_gemma(text: str) -> list[StreamEvent]:
+        return [Done(Message.assistant(text), FinishReason.STOP, model="google/gemma-3-1b:2")]
+
+    prompts = ("--prompt", "Who are you?", "--prompt", "And now?")
+    run = Run(tmp_path, FakeProvider(by_gemma("One."), by_gemma("Two.")))
+    assert run(*prompts) == EXIT_OK
+    said = '[The server answered with the model "google/gemma-3-1b:2", and not with "m-1", which the settings'
+    assert run.err.getvalue().count(said) == 1
+
+    run = Run(tmp_path, FakeProvider(by_gemma("One."), by_gemma("Two.")))
+    assert run("--json", *prompts) == EXIT_OK
+    told = [line for line in run.json_lines() if line["type"] == "another_model_answered"]
+    assert told == [{"type": "another_model_answered", "model": "m-1", "answered": "google/gemma-3-1b:2"}]
+
+
 def test_provider_error_in_json(tmp_path: Path) -> None:
     run = Run(tmp_path, FakeProvider(error_round("boom")))
 
@@ -655,6 +769,14 @@ def test_an_empty_answer_after_a_tool_result_is_said_and_succeeds(tmp_path: Path
     assert run("--prompt", "Look") == EXIT_OK
 
     assert run.out.getvalue().endswith("[The model ended the turn without a final answer.]\n")
+
+
+def test_a_turn_that_says_and_does_nothing_is_no_success(tmp_path: Path) -> None:
+    """A script took the exit code for an answer (LMCHAT-167)."""
+    run = Run(tmp_path, FakeProvider(text_round(" "), text_round("Hi.")))
+    assert run("--prompt", "Look", "--prompt", "And now?") == EXIT_INCOMPLETE
+    assert "[The model ended the turn without a final answer.]" in run.out.getvalue()
+    assert "Hi." in run.out.getvalue()
 
 
 def test_a_budget_stop_exits_with_3_even_with_an_answer(tmp_path: Path) -> None:

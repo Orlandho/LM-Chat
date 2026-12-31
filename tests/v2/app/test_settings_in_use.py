@@ -95,7 +95,7 @@ def test_every_field_of_the_settings_says_when_a_change_counts() -> None:
     """Who adds a field to ``AppSettings`` has to say it in ``FELT``, and to try it here."""
     names = {field.name for field in fields(AppSettings)}
     assert set(FELT) == names
-    assert {*USED, *WAITS, *FROM_THE_START} == names
+    assert {*USED, *WAITS, *FROM_THE_START} == names - {"skipped_profiles"}  # why, and not what counts
     assert {name for name, felt in FELT.items() if felt is Felt.PERMISSION} == set(WAITS)
 
 
@@ -416,7 +416,7 @@ def test_a_broken_file_changes_nothing_and_is_told_once_until_it_is_right(store:
     store.path.write_text(BROKEN, encoding="utf-8")
     (notice,) = _notices(in_use)
     assert notice.startswith("settings.json is not valid JSON (line 1, column ")
-    assert notice.endswith("). LM Chat goes on with the settings that it had.")
+    assert notice.endswith(". LM Chat goes on with the settings that it had.")
     store.path.write_text(f"\n{BROKEN}", encoding="utf-8")  # still editing
     assert (in_use.look(), in_use.settings) == (None, before)
     _write(store, stage_changes="deny-all")
@@ -499,6 +499,64 @@ def test_a_file_that_was_wrong_at_the_start_is_another_try_once_it_changes(store
     assert (change.notices, change.reconnect) == ((), True)
     assert in_use.settings.allow_python  # the program starts now: no agent has run in it
     assert in_use.settings.stage_changes is StageChanges.APPROVE_WRITES
+
+
+def test_a_window_says_once_what_it_does_not_understand_in_the_file(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LMCHAT-167. Until 2.2.0 only the log said it, and nobody who works in a window reads that."""
+    _write(store, budgets="many", live_server={"port": "\n1"})
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    texts = (
+        "'budgets' is not an object; using the defaults",
+        "'port' of 'live_server' must be a whole number; 28411 is used",
+    )
+    assert [record.getMessage() for record in caplog.records] == [f"settings: {text}" for text in texts]
+    (notice,) = _notices(in_use)
+    assert notice.splitlines() == [
+        "2 things in the settings are not right:",
+        *(f"- {text}" for text in texts),
+    ]
+    assert _notices(in_use) == ()
+
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    (notice,) = _notices(in_use)  # not the one that the user knows
+    assert notice == (
+        "Something in the settings is not right: 'mcp_start_timeout_s' must be a number of seconds above 0, "
+        "without quotes; 60 is used."
+    )
+    _write(store)
+    assert _notices(in_use) == ()
+
+    names = [{"name": f"s\n{number}"} for number in range(5)]  # none has its command
+    _write(store, mcp_servers=names)
+    (notice,) = _notices(in_use)
+    first, *shown, more = notice.splitlines()
+    assert (first, len(shown), more) == ("5 things in the settings are not right:", 3, "- 2 more, in the log")
+
+
+def test_what_the_user_corrects_before_the_first_message_is_not_told(store: SettingsStore) -> None:
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store, budgets="many")
+    assert _notices(in_use) == (
+        "Something in the settings is not right: 'budgets' is not an object; using the defaults.",
+    )
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store)
+    assert _notices(in_use) == ()
+
+
+def test_without_a_window_only_the_log_says_what_is_not_right(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is on the screen of who uses the command line."""
+    _write(store, budgets="many")
+    assert _notices(_program(store)) == ()
+    assert len(caplog.records) == 1
 
 
 # What goes over the file

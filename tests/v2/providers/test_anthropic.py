@@ -20,6 +20,7 @@ from orlandodorival.lm_chat.domain import (
     FinishReason,
     Message,
     ProviderError,
+    ProviderErrorCause,
     ProviderErrorKind,
     ReasoningBlock,
     ReasoningDelta,
@@ -419,7 +420,8 @@ async def test_a_rate_limit_shows_the_wait_and_a_spend_cap_is_not_retryable(serv
     )
     server.script("POST", PATH, Script(status=429, body=capped, headers={"Retry-After": "soon"}))
     error = terminal_of(await collect(make(server), request()))
-    assert error == StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429: Spend limit", 429)
+    no_credit = ProviderErrorCause.NO_CREDIT
+    assert error == StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429: Spend limit", 429, cause=no_credit)
 
 
 async def test_unknown_blocks_and_events_are_ignored(server: FakeServer) -> None:

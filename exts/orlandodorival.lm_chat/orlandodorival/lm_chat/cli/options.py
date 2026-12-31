@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, NoReturn, TextIO
 
 from ..app.environment import load_settings, profile_key
 from ..app.settings import ActivityLog, AppSettings, StageChanges, default_settings_path
+from ..app.settings_file import warn
 from .terminal import ApprovalPolicy
 
 if TYPE_CHECKING:
@@ -124,7 +125,8 @@ exit codes:
   0 ok, 1 runtime error (provider, network, save, a saved chat), 2 usage error (bad option, settings
   or stage file), 3 incomplete (a --prompt turn used up its tool round or repair budget,
   even if the model then answered, or ended with a tool call written as text instead of
-  an answer; --save and --save-as still write the approved changes), 130 interrupted,
+  an answer, or said and did nothing; --save and --save-as still write the approved
+  changes), 130 interrupted,
   143 stopped by SIGTERM and 129 by SIGHUP (nothing is saved then).
 
 example:
@@ -400,6 +402,8 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
             has the name asked for.
     """
     base = load_settings(options.settings, environ, provider=options.provider)
+    if options.settings is not None and not options.settings.is_file():
+        warn("settings: --settings names a file that does not exist, and the built-in settings are used")
     profile = base.profile()
     profiles = base.profiles
     if options.model:

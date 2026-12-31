@@ -94,7 +94,8 @@ async def test_the_state_changes_when_the_model_goes_off_and_when_it_returns() -
 @pytest.mark.parametrize(
     ("script", "connection"),
     [
-        (Script(body='{"data": []}'), ModelState.CONNECTED),
+        (Script(body='{"data": [{"id": "m-1"}]}'), ModelState.CONNECTED),
+        (Script(body='{"data": []}'), ModelState.NO_MODEL),
         (Script(status=401, body="wrong\nkey sk-fake"), ModelState.NOT_CONNECTED),
         (Script(status=429, body="wait"), ModelState.NOT_CONNECTED),
         (Script(status=503, body="down"), ModelState.NOT_CONNECTED),

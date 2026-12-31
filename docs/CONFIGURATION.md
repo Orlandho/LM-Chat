@@ -340,7 +340,7 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   something to download, or raise `mcp_start_timeout_s` if it is only slow. Then turn the LM Chat extension off
   and on, or restart the command line.
 - An MCP server that goes down later is started again when one of its tools is called next, up to 3
-  times in 10 minutes. The call that was running when it went down fails and is not sent again,
+  times in 10 minutes. From 2.2 on, [a card](#when-something-goes-wrong) says that it stopped, until it runs again. The call that was running when it went down fails and is not sent again,
   because it may have done its work.
 - API keys: from the environment, from the keys saved in the window or from `api_key` of the profile
   ([the order, and where they are](#api-keys)). An empty key sends no auth header.
@@ -399,12 +399,19 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. [A card](#when-something-goes-wrong) in the chat says what to do. The CLI
-  prints the reason and exits with 1. If the profile has a `default_model`, the CLI does not ask the server
-  first, so the first message shows the error.
-- From 2.2 on, "Ready" in Kit means that the server answered, also with a `default_model`. LM Chat asks it for its
-  list of models, with your key and nothing of the chat, and waits 5 s at most. Until then the status is
-  "Connecting...", and you can send a message already. A server that has no such list, or refuses it, did answer,
-  so it counts as ready. The next message then shows whether your key and model are right.
+  prints the reason and exits with 1. If the profile has a `default_model`, the CLI starts all the same. In a terminal
+  it asks the server first, for 3 s at most, and says so before the first prompt if a message would get no answer.
+- From 2.2 on, "Ready" in Kit means that the server answered and has your model, also with a `default_model`. LM Chat
+  asks it for its list of models, with your key and nothing of the chat, and waits 5 s at most. Until then the status is
+  "Connecting...", and you can send a message already. If the server refuses the key, the status says "Not connected"
+  with the reason. If it has no model, or does not have yours, it says "Not ready". A card says what to do. Some servers
+  leave out models that work, and some have no such list. The status is then "Ready", and says so. An answer counts more
+  than the list: after one, "Not ready" does not come back while nothing changes.
+- Some servers on the internet, such as that of NVIDIA, give their list to everybody and want a key only for a message.
+  Without a key, the status says so after "Ready". A wrong key shows with your first message.
+- While you do nothing, a server on your computer or your network is asked again every 30 s, as long as the window can
+  be seen. So the status changes when the server goes off or the model is deleted. A server on the internet is asked
+  again only when you come back to the window.
 - In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
   after 2 s and then less and less often, up to once a minute. It does so when the server does not answer or,
   with no `default_model`, is busy or lists no model, and the status says it. To go on at once, send your message:
@@ -420,7 +427,7 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
 ### When something goes wrong
 
 From 2.2 on, the window in Omniverse shows a card at the end of the chat when a turn fails, when there is no
-connection and when an MCP server does not start. It has one sentence, with the host of the server or the name
+connection and when an MCP server does not start, or stops later. It has one sentence, with the host of the server or the name
 of the model, and what the error said under "Details". A card about the connection goes when the server answers.
 The others go with your next message, and that of an MCP server also when the server starts after all. The error of
 a turn then stays in the chat as text.
@@ -428,13 +435,22 @@ a turn then stays in the chat as text.
 | What happened | "Open settings" goes to |
 |---|---|
 | Nobody answers, too late an answer, or an answer that is not that of a model | Model |
-| The key is refused, or there is none | Model |
-| The model is not there, the server has none, or it does not accept the request | Model |
+| The key is refused, there is none, or it may not use the model | Model |
+| The model is not there, the server has none, it cannot use tools, or the server does not accept the request | Model |
 | The conversation or the answer is too long for the model | Model |
 | The active profile is not in the settings | Model |
-| An MCP server did not start | MCP |
+| An MCP server did not start, or stopped | MCP |
 | The turn used all its steps, or too many calls of tools were not valid | Limits |
-| Too many requests, a payment that is due, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
+| Too many requests, with how long to wait if the server says it, a payment that is due, an answer that stopped halfway, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
+
+The chat also says it, without a card, when:
+
+- another model answered than the one that you chose. LM Studio does that when it has only one in its memory, and that one
+  goes on answering;
+- the model has said nothing for 20 seconds, as while its server still loads it;
+- a change stopped halfway and could not be taken back, so part of it is in the stage;
+- the settings file has something that LM Chat does not understand and leaves out. It is told once, and it is in the log;
+- the server for other AIs does not run although it is on, or a program came to it with a wrong token, such as an old one.
 
 "Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. If the failed turn had
 nothing but your message, the new one takes its place in the chat. On a card about the
@@ -864,11 +880,11 @@ USD or from Python code that failed, with what it printed, and it can quote the 
 name, is replaced in it by `[redacted]` ([what counts as a key](SECURITY_MODEL.md#secrets)).
 
 **How it is doing now.** You can ask for the state: `/status` in the CLI, or `await get_extension().status()` from
-Python code in Omniverse (`app/status.py`). It is found when you ask, never in the background:
+Python code in Omniverse (`app/status.py`). It is found when you ask:
 
 | Field | |
 |---|---|
-| `connection` | `connected`, `not_connected`, or `unknown` if the model's server answers but has no list of models. It asks for that list, which costs nothing, and waits up to 5 seconds |
+| `connection` | `connected`, `not_connected`, `no_model` if the server answers and does not have the model, or `unknown` if its list does not tell, also because there is no key for a server on the internet. It asks for that list, which costs nothing, and waits up to 5 seconds |
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |

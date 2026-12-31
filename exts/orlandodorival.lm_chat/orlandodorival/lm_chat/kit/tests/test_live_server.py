@@ -236,12 +236,14 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         self.assertFalse(_prim_exists(_BOX))
         who: str = ui_test.find(_in_question("Label", "who")).widget.text
         self.assertIn("kit test 1", who)
-        shown = ui_test.find(_in_question("Label", "summary")).widget
-        summary: str = shown.text
-        self.assertIn(_BOX, summary)
-        self.assertFalse(shown.hide_text_after_hash)  # "##" in one operation must not hide the next ones
-        # Next to its number, and as wide as the window lets it, also in the first question.
-        self.assertGreater(shown.computed_width, 450)
+        summary = _in_question("Label", "summary")
+        changes: list[Any] = [found.widget for found in ui_test.find_all(summary)]
+        self.assertEqual(len(changes), len(_MAKE_BOX["ops"]))
+        for change in changes:
+            self.assertIn(_BOX, change.text)
+            self.assertFalse(change.hide_text_after_hash)
+            # Next to its number, and as wide as the window lets it, also in the first question.
+            self.assertGreater(change.computed_width, 450)
         self.assertGreater(ui.Workspace.get_window(QUESTION_TITLE).width, 540)
 
         await self._click("approve")

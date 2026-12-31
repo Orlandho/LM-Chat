@@ -561,7 +561,7 @@ async def test_the_status_knows_of_the_running_turn_and_of_what_is_not_saved(tmp
         (False, True),
         (False, False),
     ]
-    assert {status.connection for status in seen} == {ModelState.CONNECTED}
+    assert {status.connection for status in seen} == {ModelState.UNKNOWN}  # its list has another name
     await session.aclose()
 
 

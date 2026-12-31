@@ -30,6 +30,9 @@ A file that cannot be read at that moment, or is not valid JSON because somebody
 nothing: the program goes on with what it had, says so once, and looks again before the next message. With no
 file the settings are the built-in ones, as at the start.
 
+A file that can be read may still have a value that LM Chat does not understand, and leaves out. The log says
+it. Whoever works in a window does not read the log, so the window says it too, once (LMCHAT-167).
+
 The MCP server for a file has the same rule in ``settings_file.FileServerInUse``, because it must not import
 this module.
 """
@@ -37,7 +40,8 @@ this module.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping
+import logging
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -62,10 +66,15 @@ from .settings import (
     SettingsStore,
     shown_server,
 )
+from .settings_file import problems
 
 __all__ = ["FELT", "Click", "Comparison", "Felt", "SettingsChange", "SettingsInUse", "Waiting", "compare"]
 
+_LOG = logging.getLogger(__name__)
+
 _MAX_NAME_CHARS = 80
+_MAX_MISREAD = 3
+_MAX_MISREAD_CHARS = 300
 _MAX_NAMED_SERVERS = 5
 _WHEN = "when you open LM Chat again"
 _HOW = "To use it in this window now, press the gear."
@@ -102,6 +111,7 @@ FELT: Mapping[str, Felt] = MappingProxyType(
         "live_server": Felt.ELSEWHERE,  # its switch in the window (``app.live``)
         "file_server": Felt.ELSEWHERE,  # the MCP server for a file (``settings_file.FileServerInUse``)
         "skipped_mcp_servers": Felt.ELSEWHERE,  # what ``load`` could not use
+        "skipped_profiles": Felt.ELSEWHERE,  # the same, and why the active profile cannot be used
     }
 )
 """Every field of ``AppSettings``. One that is missing here never changes in a program that is open."""
@@ -306,19 +316,26 @@ _LIMITS_OF_A_PROFILE: dict[str, Any] = {
 
 def _connection(
     settings: AppSettings, environ: Mapping[str, str] | None
-) -> tuple[ProviderProfile, bool, tuple[McpServerConfig, ...]]:
+) -> tuple[ProviderProfile | None, bool, tuple[McpServerConfig, ...]]:
     """What a connection is made of (``app.compose``). Another one is needed if this is different."""
     return _model(settings, environ), settings.allow_python, _running(settings)
 
 
-def _model(settings: AppSettings, environ: Mapping[str, str] | None) -> ProviderProfile:
-    """The active profile without its limits, and with only the key that is sent, wherever it comes from."""
+def _model(settings: AppSettings, environ: Mapping[str, str] | None) -> ProviderProfile | None:
+    """The active profile without its limits, and with only the key that is sent, wherever it comes from.
+
+    None if it cannot be used, as in the file before the click that corrects it.
+    """
+    if not settings.has_profile:
+        return None
     profile = settings.profile()
     config = profile.resolved_config(environ)
     return replace(profile, config=config, api_key_env=(), saved_key=None, **_LIMITS_OF_A_PROFILE)
 
 
 def _news(old: AppSettings, new: AppSettings, environ: Mapping[str, str] | None) -> str:
+    if not (old.has_profile and new.has_profile):
+        return ""
     before, after = old.profile(), new.profile()
     texts: list[str] = []
     if _model(old, environ) != _model(new, environ):
@@ -375,6 +392,17 @@ def _texts(items: list[Waiting]) -> list[str]:
     return [*others, f"MCP servers {names} are new in the settings, or changed; they start {_WHEN}."]
 
 
+def _misread_text(found: Sequence[str]) -> str:
+    """What a window says about the warnings ``found``. They can quote the file, so each one is one line."""
+    lines = [one_line(text.removeprefix("settings: ")) for text in found[:_MAX_MISREAD]]
+    lines = [line if len(line) <= _MAX_MISREAD_CHARS else f"{line[:_MAX_MISREAD_CHARS]}..." for line in lines]
+    if len(found) == 1:
+        return f"Something in the settings is not right: {lines[0]}."
+    if len(found) > len(lines):
+        lines.append(f"{len(found) - len(lines)} more, in the log")
+    return "\n- ".join([f"{len(found)} things in the settings are not right:", *lines])
+
+
 @dataclass(frozen=True, slots=True)
 class SettingsChange:
     """What an open program does before it sends a message. ``SettingsInUse.settings`` has what it uses."""
@@ -419,10 +447,12 @@ class SettingsInUse:
         self._now: AppSettings | None = None  # what the files said when they could last be read
         self._seen: tuple[str | None, str | None] | None = None  # None: nobody has asked for the settings yet
         self._broken = False  # the file cannot be read, and the user was told so once
-        self._error = ""  # why the settings cannot be used, although the files can be read
+        self._error: ConfigError | None = None  # why they cannot be used, although the files can be read
         self._clicks: tuple[Click, ...] = ()  # since the last look
         self._waiting: tuple[Waiting, ...] = ()
         self._told: frozenset[object] = frozenset()
+        self._misread: tuple[str, ...] = ()  # what the files have and nobody understands
+        self._untold: tuple[str, ...] = ()  # those that the user of a window has not been told
 
     @property
     def settings(self) -> AppSettings:
@@ -431,11 +461,11 @@ class SettingsInUse:
         Raises:
             ConfigError: they cannot be used.
         """
-        if self._error:
-            raise ConfigError(self._error)
+        if self._error is not None:
+            raise type(self._error)(str(self._error))
         if self._settings is None:
             self._seen = self._digests()  # first: a change that comes meanwhile is seen at the next look
-            self._settings = self._now = self._load()
+            self._settings = self._now = self._read()
         return self._settings
 
     @property
@@ -456,19 +486,21 @@ class SettingsInUse:
             return None
         seen = self._digests()
         if seen == self._seen and not self._clicks:
-            return None
+            text = self._tell_misread()
+            return SettingsChange((text,)) if text else None
         if self._settings is None:  # it could not start: this is another try
             return SettingsChange(reconnect=True)
         self._seen, problem = seen, ""
         try:
-            self._now = self._load()
+            self._now = self._read()
             self._broken = False
         except ConfigError as error:
             if seen[0] != UNREADABLE and not isinstance(error, CorruptFileError):
                 # The file can be read, and does not fit the environment or the command line, as when the
-                # profile that they name is gone. Nobody knows what the user wants, so no message is sent.
+                # profile that they name is gone, or its provider has a mistake. Nobody knows what the user
+                # wants, so no message is sent.
                 self._seen = (UNREADABLE, None)  # the next look reads it again
-                self._error = str(error)
+                self._error = error
                 return SettingsChange(reconnect=True)
             if not self._broken:  # told once until it can be read, also if its problem changes
                 problem = f"{error}. LM Chat goes on with the settings that it had."
@@ -482,9 +514,10 @@ class SettingsInUse:
             return None
         found = compare(before, now, self._clicks, asks=self._asks, environ=self._environ)
         self._settings, self._waiting, self._clicks = found.settings, found.waiting, ()
-        again, self._error = bool(self._error), ""
+        again, self._error = self._error is not None, None
         told, self._told = self._told, frozenset({found.problem, *(item.key for item in found.waiting)})
-        notices = [*filter(None, [problem]), *found.lost, *filter(None, [found.news])]
+        about = [problem, self._tell_misread()]
+        notices = [*filter(None, about), *found.lost, *filter(None, [found.news])]
         if found.problem and found.problem not in told:
             notices.append(found.problem)
         new = [item for item in found.waiting if item.key not in told]
@@ -495,6 +528,24 @@ class SettingsInUse:
         if not notices and not again and not changed:
             return None
         return SettingsChange(tuple(notices), changed, reconnect=found.reconnect or again)
+
+    def _read(self) -> AppSettings:
+        """``_load``, and note what it does not understand. The log says it each time, as in any host."""
+        with problems() as found:
+            try:
+                return self._load()
+            finally:
+                for text in found:
+                    _LOG.warning("%s", text)
+                told = set(self._misread) - set(self._untold)
+                self._misread = tuple(found)
+                if self._has_gear:  # what the user has corrected since then is not in it any more
+                    self._untold = tuple(text for text in dict.fromkeys(found) if text not in told)
+
+    def _tell_misread(self) -> str:
+        """What the settings have wrong and the user was not told yet; "" for nothing."""
+        untold, self._untold = self._untold, ()
+        return _misread_text(untold) if untold else ""
 
     def _digests(self) -> tuple[str | None, str | None]:
         return (None, None) if self._store is None else self._store.digests()

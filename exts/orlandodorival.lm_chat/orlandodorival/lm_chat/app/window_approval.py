@@ -61,7 +61,7 @@ from ..domain.values import parse_json_object
 from ..live_server.port import Clock, SystemClock
 from ..tools._text import reveal_hidden
 from ..tools.scene_tools import describe_change, parse_scene_ops
-from .chat import THINKING
+from .chat import SLOW, THINKING
 
 _LOG = logging.getLogger(__name__)
 
@@ -160,7 +160,7 @@ class QuestionView(Protocol):
 
 def status_while_asking(status: str) -> str:
     """The status line while a question is open. ``status`` is what it would say without one."""
-    return WAITING if status in ("", THINKING) else f"{WAITING} {status}"
+    return WAITING if status in ("", THINKING, SLOW) else f"{WAITING} {status}"
 
 
 def question_about(number: int, request: ApprovalRequest, *, approved_in_advance: bool) -> Question:

@@ -76,6 +76,23 @@ def left_out_text(event: TemperatureLeftOut) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class AnotherModelAnswered:
+    """The server used ``answered`` in place of ``model``, which the request asked for.
+
+    LM Studio does, when it has one model loaded and not that one. It is told once for each ``answered``.
+    """
+
+    model: str
+    answered: str
+
+
+def another_model_text(event: AnotherModelAnswered) -> str:
+    """What the hosts show for ``event``."""
+    model, answered = (quote_line(name, _MAX_NAME) for name in (event.model, event.answered))
+    return f"The server answered with the model {answered}, and not with {model}, which the settings name."
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryShortened:
     """The request of this round did not fit the model's context window (``error``).
 
@@ -195,6 +212,25 @@ CUT_TEXTS = {
 }
 
 
+HALFWAY_TEXT = (
+    "A change failed halfway, and LM Chat could not take it back, so the stage may be partly changed. "
+    "Look at it before you go on."
+)
+_ROLLBACK_FAILED = "rollback FAILED"
+"""The tools that change the stage, and those that run Python on it, say this in their error."""
+_MCP_TOOL = "mcp__"  # one of another program, which says what it wants
+
+
+def halfway_text(result: ToolResult) -> str:
+    """What a host shows after a call that failed and left something changed; else "".
+
+    A failed call changes nothing, as a rule, so nobody would look at the stage after one (LMCHAT-167).
+    """
+    if not result.is_error or result.tool_name.startswith(_MCP_TOOL):
+        return ""
+    return HALFWAY_TEXT if _ROLLBACK_FAILED in result.content else ""
+
+
 def answer_notice(event: TurnFinished) -> str | None:
     """What a host shows when the turn has no answer or a cut one, or was refused; else None.
 
@@ -236,6 +272,7 @@ AgentEvent: TypeAlias = (
     | RoundStarted
     | RetryScheduled
     | TemperatureLeftOut
+    | AnotherModelAnswered
     | HistoryShortened
     | ToolCallStarted
     | ToolCallFinished

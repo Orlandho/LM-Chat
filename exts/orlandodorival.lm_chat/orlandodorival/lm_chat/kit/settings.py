@@ -579,7 +579,8 @@ class SettingsPage(SettingsView):
         self._title.text = f"{TITLE}: {state.tab.value}"
         if state.tab is not before.tab:
             self._tabs.rebuild()
-        if state.layout != self._rows_layout:
+        # A row that is out of sight does not draw what is new in it, so for a question all of them are drawn.
+        if state.layout != self._rows_layout or self._question_is_new:
             if goes_to_the_top(before, state):
                 self._scroll.scroll_y = 0
             self._body.rebuild()

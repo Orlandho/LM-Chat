@@ -13,7 +13,8 @@ AIs read the stage, and every change is refused, because there is nobody to ask.
       this time, and the panel says so.
     - The server follows the switch in one task, which looks again after each step. So clicks that come
       while it starts or closes are not lost, and there are never two servers.
-    - A server that cannot start, for example because its port is taken, is a message in the panel.
+    - A server that cannot start, for example because its port is taken, is a message in the panel, and in
+      the chat. The header does not say then that the server is on (LMCHAT-167).
       Nothing of this module raises into the window, the chat or the start of the extension.
     - The token is shown only after the user asks for it. A new one closes the server and starts it again,
       which ends every connection.
@@ -31,8 +32,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ..agent.tool_executor import CallObserver, CallReport
+from ..agent.events import halfway_text
+from ..agent.tool_executor import CallObserver, CallReport, OutcomeKind
 from ..domain.errors import ConfigError
+from ..domain.messages import ToolResult
 from ..live_server.host import SceneHost
 from ..live_server.limits import Limits
 from ..live_server.port import Clock, LiveServerError, SystemClock
@@ -61,6 +64,11 @@ _PAUSED = (
     f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
     "are refused without asking you."
 )
+_REFUSED_AI = (
+    "A program on this computer asked for the open stage with a token that is not the one of LM Chat, such "
+    "as an old one, and was refused. If it is an AI of yours, copy its lines again from the tab MCP of the "
+    "settings."
+)
 _REMEMBERED = "A change that you said no to is refused without asking you again."
 
 
@@ -69,10 +77,12 @@ class LiveState:
     """What the settings panel shows. ``clients`` and ``calls`` have one line for each.
 
     ``refusals`` says why other AIs are refused without a question, next to a button for
-    ``LiveController.ask_again``; empty when they are not.
+    ``LiveController.ask_again``; empty when they are not. ``on`` is what the user chose, and ``failed``
+    whether the server does not run all the same.
     """
 
     on: bool
+    failed: bool
     status: str
     clients: tuple[str, ...]
     calls: tuple[str, ...]
@@ -122,10 +132,13 @@ class LiveController:
         self._restart = False  # the running server has an old token
         self._error = ""  # why the server is not running although it is on
         self._note = ""  # what else went wrong
+        self._told_of_token = False  # since the server started
         self._token: str | None = None  # only while the user looks at it
         self._closed = False
         self.on_change: Callable[[], None] | None = None
         """Called when ``state`` may be another one, for the settings panel, which shows it too."""
+        self.on_notice: Callable[[str], None] | None = None
+        """Called with what the user has to know at once, for the chat."""
 
     # ------------------------------------------------------------------ for the window
 
@@ -150,6 +163,7 @@ class LiveController:
         address = self.url or f"http://{LOOPBACK}:{self._port}{PATH}"
         return LiveState(
             self._on,
+            self._on and bool(self._error),
             "\n".join(line for line in (self._status(), self._note) if line),
             self._host.clients if self._server else (),
             self._host.calls,
@@ -245,7 +259,7 @@ class LiveController:
         self._closed = True
         self._host.questions.close()
         self._view = None
-        self.on_change = None
+        self.on_change = self.on_notice = None
         self._token = None
         self._on = False
         return self._follow()
@@ -284,11 +298,17 @@ class LiveController:
     async def _open(self) -> None:
         self._restart = False  # before the token is read: a newer one starts the server again
         self._host.forget()
+        self._told_of_token = False
         try:
             self._record = self._new_record()
             token = self._tokens().read_or_make()
             server = LiveServer(
-                self._host, token=token, port=self._port, limits=self._limits, clock=self._clock
+                self._host,
+                token=token,
+                port=self._port,
+                limits=self._limits,
+                clock=self._clock,
+                on_wrong_token=self._wrong_token,
             )
             await server.start()
         except LiveServerError as error:
@@ -304,6 +324,7 @@ class LiveController:
             _LOG.info("LM Chat serves the open stage to other AIs at %s", server.url)
             return
         _LOG.warning("the MCP server for the open stage is not running: %s", self._error)
+        self._notice(f"Other AIs cannot reach the open stage: their server is not running. {self._error}")
 
     def _new_record(self) -> CallObserver | None:
         """What writes the line of each call, as the settings and the environment say."""
@@ -316,6 +337,16 @@ class LiveController:
     def _call_ended(self, report: CallReport) -> None:
         if self._record is not None:
             self._record(report)
+        outcome = report.outcome
+        result = ToolResult("", outcome.call.name, outcome.text, is_error=outcome.kind is not OutcomeKind.OK)
+        if text := halfway_text(result):
+            self._notice(f"Another AI: {text[:1].lower()}{text[1:]}")
+
+    def _wrong_token(self) -> None:
+        """A client was refused. Once is enough: it can try again all day, and any program can do it."""
+        if not self._told_of_token:
+            self._told_of_token = True
+            self._notice(_REFUSED_AI)
 
     def _tokens(self) -> TokenStore:
         """The file of the token. Raises NoHomeError."""
@@ -336,6 +367,10 @@ class LiveController:
         if not (self._on and self._host.refuses_without_asking):
             return ""
         return _PAUSED if self.questions.paused_for > 0 else _REMEMBERED
+
+    def _notice(self, text: str) -> None:
+        if self.on_notice is not None:
+            self.on_notice(text)
 
     def _show(self) -> None:
         """Boundary of the window: what it cannot show must not end a call, or the start of LM Chat."""

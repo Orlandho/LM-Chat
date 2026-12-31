@@ -59,6 +59,7 @@ from .settings import (
     approval_rule,
     default_settings,
 )
+from .settings_file import warn
 
 __all__ = [
     "ACTIVITY_DETAIL_VARIABLE",
@@ -107,6 +108,10 @@ def profile_key(name: str) -> str:
     return _ALIASES.get(key, key)
 
 
+def _has(profiles: Sequence[ProviderProfile], name: str) -> bool:
+    return any(profile_key(profile.name) == profile_key(name) for profile in profiles)
+
+
 def _find_profile(profiles: Sequence[ProviderProfile], name: str) -> ProviderProfile | None:
     wanted = profile_key(name)
     return next((p for p in (*profiles, *default_settings().profiles) if profile_key(p.name) == wanted), None)
@@ -116,8 +121,11 @@ def _select(settings: AppSettings, name: str, source: str = "") -> AppSettings:
     """``settings`` with the profile called ``name`` active: one of its own, else the built-in one.
 
     Raises:
-        ConfigError: there is no such profile. The message starts with ``source``.
+        ConfigError: there is no such profile, or it has a mistake. The first message starts with ``source``.
     """
+    for skipped, _why in settings.skipped_profiles:
+        if profile_key(skipped) == profile_key(name) and not _has(settings.profiles, name):
+            settings.profile(skipped)  # says why. The built-in one with that name can be another server
     found = _find_profile(settings.profiles, name)
     if found is None:
         names = sorted({p.name for p in (*settings.profiles, *default_settings().profiles)})
@@ -166,7 +174,7 @@ def _with_activity(settings: AppSettings, environ: Mapping[str, str]) -> AppSett
         settings = replace(settings, activity_log=activity_log(style, ACTIVITY_LOG_VARIABLE))
     if detail := variable(ACTIVITY_DETAIL_VARIABLE, environ):
         if detail not in ("true", "false"):
-            _LOG.warning("settings: %s must be 'true' or 'false'; it stays off", ACTIVITY_DETAIL_VARIABLE)
+            warn("settings: %s must be 'true' or 'false'; it stays off", ACTIVITY_DETAIL_VARIABLE)
         settings = replace(settings, activity_detail=detail == "true")
     return settings
 
@@ -197,12 +205,13 @@ def apply_environment(
         return chosen
     profile = chosen.profile()
     if provider is not None:
-        owner = _find_profile(settings.profiles, named) if named else settings.profile()
+        active = settings.profile() if settings.has_profile else None
+        owner = _find_profile(settings.profiles, named) if named else active
         if owner is None or owner.name != profile.name:
             unused = " and ".join(
                 name for name, value in ((BASE_URL_VARIABLE, base_url), (MODEL_VARIABLE, model)) if value
             )
-            _LOG.warning(
+            warn(
                 "settings: %s not used, because the provider asked for, %r, is another one",
                 unused,
                 profile.name,
@@ -220,26 +229,27 @@ def load_settings(
 ) -> AppSettings:
     """The settings file with the environment over it, and the saved keys. Nothing is written.
 
-    A warning in the log says so when the key that was saved for the active profile cannot be used, and no
-    other one is there (``KeyStatus.problem``).
+    What is wrong with the file, and does not keep it from being used, is a warning in the log, or goes to who
+    asks with ``settings_file.problems``. The log says so too when the key that was saved for the active
+    profile cannot be used, and no other one is there (``KeyStatus.problem``).
 
     ``path``: the file that the host was given, else ``default_settings_path``. A user with no
-    home folder has no such file: the built-in settings are used, with a warning in the log.
+    home folder has no such file: the built-in settings are used, with a warning. So it is when the variable
+    names a file that does not exist.
     ``provider``: see ``apply_environment``.
 
     Raises:
-        ConfigError: the file cannot be read, or a variable or ``provider`` is not valid.
+        ConfigError: the file cannot be read, a variable or ``provider`` is not valid, or the profile that
+            they choose has a mistake.
     """
     try:
         store = SettingsStore(path)
     except NoHomeError as error:
-        _LOG.warning(
-            "settings: %s: no settings file was looked for, and the built-in settings are used", error
-        )
+        warn("settings: %s: no settings file was looked for, and the built-in settings are used", error)
         return apply_environment(default_settings(), environ, provider=provider)
     loaded = store.load()
     if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
-        _LOG.warning(
+        warn(
             "settings: %s names a file that does not exist, and the built-in settings are used: %s",
             SETTINGS_PATH_VARIABLE,
             store.path,

@@ -44,6 +44,7 @@ import signal
 import sys
 import threading
 from collections.abc import Generator, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -54,10 +55,18 @@ from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import MCP_GRACE_S, ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
-from ..app.problems import mcp_starting_text
+from ..app.problems import (
+    ModelServer,
+    connection_problem,
+    doubt_text,
+    error_sentence,
+    mcp_starting_text,
+)
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
-from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
+from ..app.status import NoModelsError
+from ..domain.errors import ConfigError, LMChatError, ProviderError, SceneUnavailableError
+from ..domain.events import StreamError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
 from ..scene.session_argument import without_session_argument
@@ -78,6 +87,8 @@ from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
 
 _PACKAGE_LOGGER = "orlandodorival.lm_chat"
 _LOG_FORMAT = f"{PROG}: %(levelname)s: %(message)s"
+_FIRST_LOOK_S = 3.0
+"""How long the first prompt waits for a server that says nothing at all."""
 
 
 def _tolerant(stream: TextIO) -> TextIO:
@@ -296,8 +307,10 @@ class _Runner:
                 mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
             )
         except LMChatError as error:
-            sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
+            sink.notice("error", f"{PROG}: error: could not start the agent: {self._why(error)}")
             return EXIT_ERROR
+        if isinstance(sink, TextOutput):
+            sink.explain = partial(self._explain, session)
         # Without a terminal, nobody's Enter ends the line of the prompt, and a line of the record comes next.
         ends = "\n" if _wants_record(self._settings) and not gate.interactive else ""
         console = Console(
@@ -317,6 +330,7 @@ class _Runner:
             if options.prompts:
                 code = await console.run_prompts(options.prompts)
             else:
+                await self._tell_trouble(session, sink)
                 code = await console.repl()
             return console.finish(code)
         except asyncio.CancelledError:
@@ -347,9 +361,42 @@ class _Runner:
         settings = self._in_use.settings
         gate.follow(settings.stage_changes)
         python = self._offers_python(settings, gate)
-        await session.change_settings(settings, enable_python=python, reconnect=reconnect)
+        try:
+            await session.change_settings(settings, enable_python=python, reconnect=reconnect)
+        except LMChatError as error:
+            raise LMChatError(self._why(error)) from error
         if reconnect and (starting := _starting(session)):
             sink.notice("settings", starting)
+
+    def _server(self, model: str = "") -> ModelServer:
+        """The server of the model in use. Without ``model``, it is that of the settings."""
+        try:
+            server = ModelServer.of(self._in_use.settings.profile(), self._environ)
+        except ConfigError:
+            return ModelServer(model=model)
+        return replace(server, model=model) if model else server
+
+    def _why(self, error: LMChatError) -> str:
+        """Why there is no connection: one plain sentence if there is one, and the text of ``error``."""
+        if not isinstance(error, ProviderError | NoModelsError):
+            return str(error)
+        sentence = connection_problem(error, "", self._server()).text
+        return f"{sentence.rstrip('.')} ({error})"
+
+    def _explain(self, session: StageSession, error: StreamError) -> str:
+        return error_sentence(error, self._server(session.model))
+
+    async def _tell_trouble(self, session: StageSession, sink: EventSink) -> None:
+        """Before the first prompt, say so if the server of the model is off, or may not have the model.
+
+        The user can go on all the same: it can be there before the first message (LMCHAT-167).
+        """
+        look, server = await session.look(_FIRST_LOOK_S), self._server(session.model)
+        if look.error is not None:
+            why = "" if isinstance(look.error, NoModelsError) else f" ({look.why})"
+            sink.notice("model", f"Not ready: {connection_problem(look.error, '', server).text}{why}")
+        elif look.doubt is not None:
+            sink.notice("model", doubt_text(look.doubt, server))
 
     def _offers_python(self, settings: AppSettings, gate: TerminalApprovalGate) -> bool:
         """Whether the model is offered ``run_python``: by the setting, only where somebody can say yes."""
@@ -488,7 +535,8 @@ def main(
     if on_main_thread:
         let_signals_stop_the_start()
     env = os.environ if environ is None else environ
-    prepared = _prepare(options, env, err)
+    with _warnings_shown(err):
+        prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
     in_use, stage = prepared

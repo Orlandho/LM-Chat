@@ -61,7 +61,7 @@ from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
-from ._sight import IntoSight, TooHigh
+from ._sight import Drawn, IntoSight, TooHigh
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
@@ -71,6 +71,11 @@ WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
 OTHER_AIS_ON = "Other AIs: on"
+OTHER_AIS_FAILED = "Other AIs: not running"
+_OTHER_AIS_TIPS = {
+    OTHER_AIS_ON: "They can read the open stage, and ask you for changes",
+    OTHER_AIS_FAILED: "Their server is on in the settings, and does not run. Click to see why",
+}
 IMPORT_HINT = (
     "Paste the path of the exported file. The model gets all that is in it, so import only the chats of "
     "people that you trust."
@@ -92,7 +97,7 @@ _EXPORT_WIDTH = 128
 _IMPORT_WIDTH = 106
 _FOLDER_WIDTH = 92
 _SHOW_WIDTH = 64
-_OTHER_AIS_WIDTH = 106
+_OTHER_AIS_WIDTH, _OTHER_AIS_FAILED_WIDTH = 106, 158
 _SCROLLBAR = 12
 _BUTTON_PADDING = 14
 # What is not text in a window, in each line whose text has to fit: the rest is for the text.
@@ -138,11 +143,13 @@ class _Text:
             self._add_segments(item.segments, item.blocks[-1].style)
 
     def _draw_card(self) -> None:
-        with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
+        # No Direction.RIGHT_TO_LEFT: that is only the order, and what is left over stays at the right.
+        with ui.HStack(height=0, spacing=_GAP):
+            ui.Spacer()
+            self._draw_copy()
             with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
                 ui.Rectangle(name="user")
                 self._add_segments(self._item.segments, "user")
-            self._draw_copy()
 
     def _draw_answer(self) -> None:
         with ui.VStack(height=0, spacing=2):
@@ -303,6 +310,10 @@ def _copies_nothing(_text: str) -> bool:
     return False
 
 
+def _tries_nothing(_problem: Problem) -> None:
+    pass
+
+
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
@@ -319,36 +330,70 @@ class _TranscriptCanvas(Canvas):
         on_fix: Callable[[Tab], None] | None,
         copy: Callable[[str], bool],
     ) -> None:
+        self._try_again = try_again
+        self._on_fix = on_fix
         self._copy = copy
         self._copied: _Text | None = None
-        self._scroll = ui.ScrollingFrame(
-            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-            identifier="lm_chat_transcript_scroll",
-        )
-        with self._scroll, _margins():
-            content = cast(Any, ui.VStack(height=0, spacing=10))
-        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
-        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
-        with content:
-            self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix, self._into_sight.bring)
-            self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
         self._card: ApprovalCard | None = None
         self.card_in_sight = True
         """Whether a line that comes above the card brings it into sight again. Not while the user reads."""
+        self._emptied: asyncio.Handle | None = None
+        self._place = ui.VStack()
+        self._build()
+
+    def _build(self) -> None:
+        """Draw a chat with nothing in it, and its scroll."""
+        with self._place:
+            self._scroll = ui.ScrollingFrame(
+                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+                identifier="lm_chat_transcript_scroll",
+            )
+        with self._scroll, _margins():
+            content = cast(Any, ui.VStack(height=0, spacing=10))
+        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
+        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
+        with content:
+            # Always there, and empty. With nothing visible in it, a stack keeps the room that it had, as that
+            # of a card that is gone (LMCHAT-167).
+            ui.VStack(height=0)
+            self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self.problems = ProblemCards(self._try_again, self._on_fix, self._bring_problem)
+            self._card_room = ui.VStack(height=0, visible=False)
 
     def clear(self) -> None:
-        """See ``Canvas.clear``."""
+        """See ``Canvas.clear``. If nothing else comes, the chat gets a new scroll (``_start_again``)."""
         self._column.clear()
+        self._column.visible = False  # else omni.ui may keep the room of what was there
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
         self._copied = None
+        if self._emptied is None:
+            self._emptied = asyncio.get_event_loop().call_soon(self._start_again)
+
+    def _start_again(self) -> None:
+        """Draw the empty chat anew, with the cards about problems that are still there.
+
+        After a click on New, there was nothing in the chat, but omni.ui still let the user scroll as far as
+        in the one before (LMCHAT-167). A new scroll has nothing to keep. It does not come at once, as in
+        ``ProblemCards.show``: omni.ui is still drawing when a click comes.
+        """
+        self._emptied = None
+        if self._drawn or self._card is not None:
+            return
+        problems = self.problems.shown
+        self._into_sight.stop()
+        self.problems.destroy()
+        self._place.clear()
+        self._build()
+        if problems:
+            self.problems.show(problems)
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
+        self._column.visible = True
         with self._column:
             drawn = _Fold(item, self._width) if item.folds else _Text(item, self._on_copy)
         self._drawn[item] = drawn
@@ -360,6 +405,13 @@ class _TranscriptCanvas(Canvas):
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
         self._drawn[item].changed()
+
+    def _bring_problem(self, card: Drawn, too_high: TooHigh) -> None:
+        """Scroll to the card of a problem. A question comes first, unless the user unfolds the details."""
+        if self._card is None or too_high is TooHigh.STAY:
+            self._into_sight.bring(card, too_high)
+        elif self.card_in_sight:
+            self._into_sight.bring(self._card.widget, TooHigh.START)
 
     def _on_copy(self, drawn: _Text) -> None:
         if not self._copy(drawn.message):
@@ -375,7 +427,10 @@ class _TranscriptCanvas(Canvas):
         self.hide_card()
         self.problems.destroy()
         self.clear()
-        self._copy = _copies_nothing
+        if self._emptied is not None:
+            self._emptied.cancel()
+            self._emptied = None
+        self._copy, self._try_again, self._on_fix = _copies_nothing, _tries_nothing, None
 
     def set_width(self, width: float) -> None:
         """Fit the folded lines in ``width``. The other texts take more lines, or fewer, in the next frames.
@@ -385,6 +440,13 @@ class _TranscriptCanvas(Canvas):
         self._width = width
         for drawn in self._drawn.values():
             drawn.set_width(width)
+        self.keep_problems()
+
+    def keep_problems(self) -> None:
+        """Something takes room from the chat, or gives it back, in the next frames.
+
+        The cards about problems stay in sight, if they are there now. The user may be reading above them.
+        """
         ends_in_sight = self._scroll.scroll_y_max - self._scroll.scroll_y <= _EDGE
         if self._card is None and self.problems.shown and (ends_in_sight or self._into_sight.busy):
             self.problems.scroll_here()
@@ -511,11 +573,11 @@ class ChatWindow(ChatView, QuestionView):
                 ui.Rectangle(name="bar")
                 with ui.HStack():
                     ui.Spacer(width=_MARGIN - _GAP)
-                    ui.Button(
+                    self._other_ais_text = ui.Button(
                         OTHER_AIS_ON,
                         name="bar",
                         width=_OTHER_AIS_WIDTH,
-                        tooltip="They can read the open stage, and ask you for changes",
+                        tooltip=_OTHER_AIS_TIPS[OTHER_AIS_ON],
                         identifier="lm_chat_other_ais",
                         clicked_fn=partial(self.open_settings, Tab.MCP),
                     )
@@ -829,7 +891,7 @@ class ChatWindow(ChatView, QuestionView):
         return shown
 
     def other_ais_shown(self) -> bool:
-        """True while the chat says that other AIs can reach the open stage."""
+        """True while the chat says how the server for other AIs is, because it is on."""
         shown: bool = self._other_ais.visible
         return shown
 
@@ -843,14 +905,28 @@ class ChatWindow(ChatView, QuestionView):
         """Turn the window to the chat. What was changed and not applied is there the next time."""
         self._leave_settings()
 
-    def show_other_ais(self, on: bool) -> None:
-        """Say whether other AIs can reach the open stage: a server that is on must be seen."""
+    def show_other_ais(self, on: bool, failed: bool = False) -> None:
+        """Say whether other AIs can reach the open stage: a server that is on must be seen.
+
+        ``failed``: it is on in the settings, and does not run.
+        """
+        text = OTHER_AIS_FAILED if failed else OTHER_AIS_ON
+        button, width = self._other_ais_text, _OTHER_AIS_FAILED_WIDTH if failed else _OTHER_AIS_WIDTH
+        button.text, button.tooltip, button.width = text, _OTHER_AIS_TIPS[text], ui.Pixel(width)
         self._other_ais.visible = on
+        self._canvas.keep_problems()
 
     def shown(self) -> bool:
         """True unless the user closed the window. It is also true behind another tab."""
         shown: bool = self._window is not None and self._window.visible
         return shown
+
+    def in_sight(self) -> bool:
+        """Whether the user can see the window: ``shown``, and not behind another tab."""
+        if self._window is None or not self._window.visible:
+            return False
+        behind: bool = self._window.docked and not self._window.selected_in_dock
+        return not behind
 
     def show(self) -> None:
         """Make the window visible and focused."""
@@ -954,10 +1030,12 @@ class ChatWindow(ChatView, QuestionView):
         """See ``ChatView.show_discard_offer``."""
         self._discard_text.text = displayable(text)
         self._discard_offer.visible = bool(text)
+        self._canvas.keep_problems()
 
     def show_session_approval(self, active: bool) -> None:
         """See ``ChatView.show_session_approval``."""
         self._approval_row.visible = active
+        self._canvas.keep_problems()
 
     def show_model(self, description: str) -> None:
         """See ``ChatView.show_model``."""
@@ -1039,6 +1117,7 @@ class ChatWindow(ChatView, QuestionView):
         asking = self._canvas.card is not None
         text = status_while_asking(self._status_text) if asking else self._status_text
         self._status.text = displayable(text)
+        self._canvas.keep_problems()  # it can have more lines now
 
     def _fit_model(self) -> None:
         if self._pill is not None:  # its end says more than its middle: the size, or the version
@@ -1147,12 +1226,14 @@ class ChatWindow(ChatView, QuestionView):
     def _on_chats(self) -> None:
         if self._chats is not None:
             self._chats.visible = not self._chats.visible
+            self._canvas.keep_problems()
 
     def _on_export(self) -> None:
         path = self._controller.export_chat()
         if self._export_row is not None:
             self._exported.set_value(displayable("" if path is None else str(path)))
             self._export_row.visible = path is not None
+            self._canvas.keep_problems()
 
     def _on_import(self) -> None:
         self._controller.withdraw_discard()
@@ -1166,6 +1247,7 @@ class ChatWindow(ChatView, QuestionView):
         self._to_import.set_value("")
         if self._import_box is not None:
             self._import_box.visible = ask
+            self._canvas.keep_problems()
 
     def _on_new_chat(self) -> None:
         self._controller.new_chat()

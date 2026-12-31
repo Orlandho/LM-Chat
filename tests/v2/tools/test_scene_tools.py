@@ -1067,6 +1067,15 @@ async def test_layer_tools_without_a_stage(scene: FakeScene, name: str) -> None:
         await _tools(scene)[name].run({})
 
 
+def test_nobody_is_asked_about_a_change_without_a_stage(scene: FakeScene) -> None:
+    """The user said yes, and only then heard that no stage was open."""
+    scene.fail_with = SceneUnavailableError("no stage")
+    with pytest.raises(ToolExecutionError, match="no USD stage is available: no stage"):
+        _tools(scene)["apply_scene_ops"].preview(
+            {"ops": [{"action": "create_prim", "path": "/A", "prim_type": "Cube"}]}
+        )
+
+
 def test_the_preview_names_deletions_among_other_ops_at_the_top() -> None:
     """The last of 64 ops is far below what the prompt shows, and the first ones can look harmless."""
     tool = _tools(FakeScene())["apply_scene_ops"]

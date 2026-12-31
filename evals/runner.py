@@ -24,7 +24,13 @@ from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.cli.session import StageSession, answer_text, open_session, open_stage
 from orlandodorival.lm_chat.domain.errors import ProviderErrorKind
 from orlandodorival.lm_chat.domain.messages import Message
-from orlandodorival.lm_chat.providers.base import ChatProvider, ProviderConfig, ProviderKind, redact_url
+from orlandodorival.lm_chat.providers.base import (
+    CUT_OFF,
+    ChatProvider,
+    ProviderConfig,
+    ProviderKind,
+    redact_url,
+)
 from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 from orlandodorival.lm_chat.providers.presets import create_provider
 
@@ -45,7 +51,7 @@ from .scenario import Scenario, load_scenarios
 
 DEFAULT_MAX_OUTPUT_TOKENS = 4096
 WITHHELD = "[withheld: may hold private data]"
-CUT_ANSWER = "stream ended before"  # how the message of every adapter for a cut stream starts
+CUT_ANSWER = f"{CUT_OFF}: stream ended before"  # how the message of every adapter for a cut stream starts
 
 
 class Status(StrEnum):

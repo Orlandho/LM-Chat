@@ -40,6 +40,17 @@ class ProviderErrorKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+class ProviderErrorCause(StrEnum):
+    """What a failure is about, where its kind does not say it and the user can do something else for it."""
+
+    NO_CREDIT = "no_credit"
+    """The account has no money left, or reached its own spending limit. Waiting a moment does not help."""
+    NO_TOOLS = "no_tools"
+    """The model, or the way in which its server runs it, cannot call tools."""
+    NOT_ALLOWED = "not_allowed"
+    """The server knows the key, which may not do this. HTTP 403 says the same without a cause."""
+
+
 class ProviderError(LMChatError):
     """A provider call failed outside of a stream (for example, listing models).
 
@@ -53,12 +64,14 @@ class ProviderError(LMChatError):
         *,
         status: int | None = None,
         retryable: bool = False,
+        cause: ProviderErrorCause | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
         self.status = status
         self.retryable = retryable
+        self.cause = cause
 
 
 class SceneError(LMChatError):

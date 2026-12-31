@@ -31,6 +31,7 @@ from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, S
 from ...app.chat import ChatController
 from ...app.history import HistoryStore
 from ...app.panel_state import Tab
+from ...app.problems import Problem, Retry
 from ...app.sessions import SessionManager
 from ...app.settings_panel import SettingsController
 from ...app.window_approval import WAITING, WindowApproval
@@ -41,7 +42,7 @@ from ...providers.base import ChatRequest
 from ...tools.base import Tool
 from .. import _clipboard, _plan
 from .. import window as window_module
-from ..approval import SCROLLS_TEXT
+from ..approval import _BOX_HEIGHT, SCROLLS_TEXT  # pyright: ignore[reportPrivateUsage]
 from ..window import NO_MODEL, NOT_COPIED, ChatWindow
 from .test_settings import seen_widgets
 from .test_smoke import (
@@ -51,6 +52,7 @@ from .test_smoke import (
     _text_round,  # pyright: ignore[reportPrivateUsage]
     _tool_round,  # pyright: ignore[reportPrivateUsage]
     _wait_until,  # pyright: ignore[reportPrivateUsage]
+    kit_has,
     wait_until_ready,
 )
 
@@ -64,12 +66,14 @@ def _path(kind: str, identifier: str) -> str:
     return f"{_TITLE}//Frame/**/{kind}[*].identifier=='{identifier}'"
 
 
+_SCROLL = _path("ScrollingFrame", "lm_chat_transcript_scroll")
 _FOLD = _path("CollapsableFrame", "lm_chat_fold")
 _PROMPT = _path("StringField", "lm_chat_prompt")
 _APPROVE = _path("Button", "lm_chat_approval_approve")
 _COPY = _path("Button", "lm_chat_copy")
 _SHOW_IT = _path("Button", "lm_chat_show_question")
 _OTHER = "LM Chat test, the window in front"
+_DOCK_SPACE = "DockSpace"  # where the main window of an app takes others in
 
 
 def _batch(count: int) -> ToolCall:
@@ -90,9 +94,13 @@ class _YesGate(ApprovalGate):
         return ApprovalDecision.APPROVED
 
 
+def _widgets_at(path: str) -> list[Any]:
+    return [found.widget for found in ui_test.find_all(path)]
+
+
 def _widgets(kind: str) -> list[Any]:
     """Every widget of the type ``kind`` in the window."""
-    return [found.widget for found in ui_test.find_all(f"{_TITLE}//Frame/**/{kind}[*]")]
+    return _widgets_at(f"{_TITLE}//Frame/**/{kind}[*]")
 
 
 def _folds() -> list[Any]:
@@ -102,6 +110,12 @@ def _folds() -> list[Any]:
 
 def _labels() -> list[str]:
     return [str(label.text) for label in _widgets("Label")]
+
+
+def _labels_of_the_chat() -> list[Any]:
+    """The labels of the transcript as the user reads them. ``ui_test`` gives those that are deeper later."""
+    chat = seen_widgets(ui_test.find(_path("VStack", "lm_chat_transcript")).widget)
+    return [widget for widget in chat if isinstance(widget, ui.Label)]
 
 
 class TestWindowLook(omni.kit.test.AsyncTestCase):
@@ -272,6 +286,52 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(card.computed_height, text.computed_height, delta=2)
         self.assertAlmostEqual(answer.screen_position_x, column.screen_position_x, delta=2)
 
+    async def test_an_empty_chat_has_no_room_of_the_one_before(self) -> None:
+        """Nothing to scroll to is left, as after "New"."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_SCROLL).widget
+        self.assertGreater(scroll.scroll_y_max, 100)
+        self._window.show_messages([])
+        await ui_test.human_delay(20)
+        self._assert_nothing_to_scroll_to()
+
+    def _assert_nothing_to_scroll_to(self) -> None:
+        (scroll,) = _widgets_at(_SCROLL)
+        self.assertGreater(scroll.computed_height, 100)  # it has its room in the window
+        self.assertLessEqual(scroll.scroll_y_max, 1)
+        self.assertLessEqual(scroll.scroll_y, 1)
+
+    async def test_a_click_on_new_leaves_no_room_of_a_long_chat(self) -> None:
+        """LMCHAT-167: the empty chat kept the scroll bar of a long one, though the test above passed.
+
+        The user was at the end of it. What they send next is at the top, and can be seen.
+        """
+        handle = ui.Workspace.get_window(_TITLE)
+        long_chat = [Message.user(_LONG), Message.assistant(f"{_LONG}\n\n" * 4)] * 12
+        for width in (_NARROW, 520, _NARROW):
+            with self.subTest(width=width):
+                handle.width = width
+                self._window.show_messages(long_chat)
+                await ui_test.human_delay(20)
+                (scroll,) = _widgets_at(_SCROLL)
+                self.assertGreater(scroll.scroll_y_max, 2000)
+                scroll.scroll_y = scroll.scroll_y_max
+                await ui_test.human_delay(10)
+                await ui_test.find(_path("Button", "lm_chat_new")).click()
+                await ui_test.human_delay(20)
+                self.assertEqual(self._window.transcript(), ())
+                self._assert_nothing_to_scroll_to()
+
+                self._window.show_messages([Message.user("Hello")])
+                await ui_test.human_delay(20)
+                self._assert_nothing_to_scroll_to()
+                (scroll,) = _widgets_at(_SCROLL)
+                (sent,) = (label for label in _widgets("Label") if label.text == "Hello")
+                self.assertGreater(sent.computed_height, 0)
+                self.assertGreaterEqual(sent.screen_position_y, scroll.screen_position_y - 1)
+                self.assertLess(sent.screen_position_y, scroll.screen_position_y + 100)
+
     async def test_copy_takes_the_whole_text_of_one_message(self) -> None:
         """Only after a click. A small button says which one was copied last, until its text goes on."""
         answer = "Two steps:\n\n    1. Raise it ## 10 cm\n    2. Save."
@@ -313,14 +373,14 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await self._connect(ScriptedProvider([_text_round(answer)]))
         await self._chat(asked)
         await self._resize(_NARROW)
-        drawn = [(str(label.name), str(label.text)) for label in _widgets("Label") if label.name != "status"]
-        first = drawn.index(("user", asked)) + 1
+        labels = _labels_of_the_chat()
+        texts = [str(label.text) for label in labels]
+        first = texts.index(asked) + 1
+        labels = labels[first:]
         expected = ["The DomeLight is on ## and:", "What to do", code, f"- {_LONG}"]
-        self.assertEqual(
-            drawn[first : first + 4], list(zip(["", "heading", "code", ""], expected, strict=True))
-        )
+        self.assertEqual(texts[first:], expected)
+        self.assertEqual([str(label.name) for label in labels], ["", "heading", "code", ""])
         self.assertEqual(self._window.transcript()[-1], ("assistant", "\n\n".join(expected)))
-        labels = [label for label in _widgets("Label") if str(label.text) in expected]
         for label, below in itertools.pairwise(labels):
             self.assertFalse(label.hide_text_after_hash)
             self.assertGreaterEqual(
@@ -368,7 +428,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
             await self._chat("What now?")
         names = ["user", "", "heading", "", "code", ""]
         self.assertEqual([name for name, _ in made], names)
-        labels = [label for label in _widgets("Label") if label.name in ("heading", "code")]
+        labels = [label for label in _labels_of_the_chat() if label.name in ("heading", "code")]
         texts = [("heading", "What now"), ("code", "off()"), ("heading", "Done")]
         self.assertEqual([(label.name, label.text) for label in labels], texts)
         self.assertGreater(labels[2].computed_height, 0)
@@ -377,6 +437,8 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         """The real one. What the user had in it is there again after the test."""
         text = "Two lines,\n\tcaf\u00e9 \U0001f600."
         name = "omni.kit.clipboard"
+        if not kit_has(name):
+            self.skipTest(f"this Kit has no {name}")
         omni.kit.app.get_app().get_extension_manager().set_extension_enabled_immediate(name, True)
         clipboard = importlib.import_module(name)
         before = clipboard.paste()
@@ -457,7 +519,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
 
     def _top_and_bottom(self, widget: Any) -> tuple[float, float]:  # noqa: ANN401 - omni has no stubs
         """How far ``widget`` is inside the part of the chat that can be seen, above and below."""
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         top = widget.screen_position_y - scroll.screen_position_y
         return top, scroll.computed_height - top - widget.computed_height
 
@@ -514,11 +576,11 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
 
     async def test_a_text_of_wide_letters_is_shown_whole(self) -> None:
         """It takes more lines than LM Chat estimates. The card grows with it, and has no box that scrolls."""
-        call = ToolCall("c1", "apply_scene_ops", json.dumps({"no operations": "WWWWWWWWWWWWWWW " * 24}))
+        call = ToolCall("c1", "apply_scene_ops", json.dumps({"no operations": "WWWWWWWWWWWWWWW " * 28}))
         task = await self._ask(call)
         self.assertNotIn(SCROLLS_TEXT, _labels())
         (text,) = (label for label in _widgets("Label") if label.identifier == "lm_chat_approval_summary")
-        self.assertGreater(text.computed_height, 200)
+        self.assertGreater(text.computed_height, _BOX_HEIGHT)  # that box would not show all of it
         card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
         self.assertGreater(card.computed_height, text.computed_height + 60)  # the buttons are below it
         self._assert_nothing_is_cut()
@@ -544,7 +606,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
         self.assertEqual(self._window.status_text(), WAITING)
         self.assertFalse(self._window.way_back_shown())
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         scroll.scroll_y = 0
         self.assertTrue(await _wait_until(self._window.way_back_shown, frames=3000))
         await ui_test.human_delay()
@@ -553,6 +615,18 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(self._approval.pending)
         await wait_until_ready(self._window)
         await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_a_problem_does_not_push_the_question_away(self) -> None:
+        """There is no room for both cards. The question waits for an answer, so its buttons stay in sight."""
+        task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
+        self._window.show_problems([Problem(_LONG, "detail", Tab.MCP, Retry.CONNECTION, note=_LONG * 3)])
+        await self._stand_still()
+        problem = ui_test.find(_path("ZStack", "lm_chat_problem")).widget
+        self.assertLess(self._top_and_bottom(problem)[0], 0)  # else there is room for both
+        self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1)
+        self.assertFalse(self._window.way_back_shown())
+        self._approval.answer(ApprovalDecision.DENIED)
         await asyncio.wait_for(task, timeout=10)
 
     async def test_the_list_of_chats_makes_room_for_the_question(self) -> None:
@@ -581,26 +655,48 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await asyncio.wait_for(task, timeout=10)
 
     async def test_the_question_comes_to_the_front_of_its_dock(self) -> None:
-        """The chat is behind another tab when the question comes. Going to that tab later does not say no."""
+        """The chat is behind another tab when the question comes. Going to that tab later does not say no.
+
+        One window can join another only in the main window of an app, and that of the tests can have none.
+        """
+        space = ui.Workspace.get_window(_DOCK_SPACE)
+        if space is None:
+            self.skipTest(f"no window has the title {_DOCK_SPACE}")
         other = ui.Window(_OTHER, width=300, height=300)
+        await ui_test.human_delay(10)
+        handle, front = (cast("Any", ui.Workspace.get_window(title)) for title in (_TITLE, _OTHER))
+        before = {name: getattr(handle, name) for name in ("position_x", "position_y", "width", "height")}
         try:
+            front.dock_in(space, ui.DockPosition.SAME)
             await ui_test.human_delay(10)
-            handle = ui.Workspace.get_window(_TITLE)
-            front = ui.Workspace.get_window(_OTHER)
-            front.dock_in(handle, ui.DockPosition.SAME)
+            if not front.docked:
+                self.skipTest(f"{_DOCK_SPACE} takes no window in")
+            handle.dock_in(front, ui.DockPosition.SAME)
             await ui_test.human_delay(10)
+            self.assertTrue(handle.docked)
+            self.assertEqual(handle.dock_id, front.dock_id)
             front.focus()
             await ui_test.human_delay(10)
+            self.assertFalse(handle.is_selected_in_dock())
             task = await self._ask(_batch(1))
             self.assertTrue(handle.is_selected_in_dock())
             front.focus()
             await asyncio.sleep(1)  # time for a few looks, which would say no if the window counted as closed
+            self.assertFalse(handle.is_selected_in_dock())
             self.assertIsNotNone(self._approval.pending)
             self._window.show()
             await wait_until_ready(self._window)
-            await ui_test.find(_APPROVE).click()
+            # Not with ``click`` of the button: that takes the window out of its dock first, which moves the
+            # button, and then the click can miss it (``WidgetRef.bring_to_front``).
+            await ui_test.emulate_mouse_move_and_click(ui_test.find(_APPROVE).center)
             await asyncio.wait_for(task, timeout=10)
+            self.assertTrue(handle.docked)
         finally:
+            handle.undock()  # Kit remembers it for the next window with this title
+            front.undock()
+            await ui_test.human_delay(10)
+            for name, value in before.items():
+                setattr(handle, name, value)
             other.destroy()
             await ui_test.human_delay(10)
 

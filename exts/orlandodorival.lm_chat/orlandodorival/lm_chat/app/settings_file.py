@@ -156,19 +156,26 @@ def read_file_server(named: Path | None = None) -> tuple[FileServerSettings, Pat
     ``SettingsStore.load`` says the same of ``file_server``, with one exception. It forgives a comma that is
     missing next to ``allow_python_in_kit``. That file is not valid JSON, so here it gives no permission.
     """
+    settings, path, _ = _read_file_server(named)
+    return settings, path
+
+
+def _read_file_server(named: Path | None) -> tuple[FileServerSettings, Path | None, str]:
+    """``read_file_server``, and why the file allows nothing if that is not what it says."""
     nothing = FileServerSettings(), None
     path = _path_of(named)
     if path is None:
-        return nothing
+        return *nothing, "" if named is None else _NOT_USED
     try:
         settings = _file_server_at(path)
     except ConfigError:  # it is in the log already, with the path and the problem
-        return nothing
+        return *nothing, _NOT_USED
     if settings is None:
         if named is not None or os.environ.get(SETTINGS_PATH_VARIABLE, "").strip():
             _LOG.warning("settings: there is no file %s; what 'file_server' can allow is off", path)
-        return nothing
-    return settings, path
+            return *nothing, _NOT_THERE
+        return *nothing, ""
+    return settings, path, ""
 
 
 def _path_of(named: Path | None) -> Path | None:
@@ -199,6 +206,11 @@ def _file_server_at(path: Path) -> FileServerSettings | None:
     return settings
 
 
+_NOT_USED = "the settings file of LM Chat cannot be used, and the log of this server says why"
+_NOT_THERE = "the settings file that this server was given is not there"
+_GONE = "the settings file of LM Chat, which allowed changes, is not there any more"
+
+
 class FileServerInUse:
     """``file_server`` for a server that runs, with what its command line says over it (LMCHAT-126).
 
@@ -218,7 +230,7 @@ class FileServerInUse:
         self._allow_writes, self._save_on_exit = allow_writes, save_on_exit
         self._file = _path_of(named)
         self._seen = self._digest()
-        found, self.path = (FileServerSettings(), None) if self._file is None else read_file_server(named)
+        found, self.path, self._why_off = _read_file_server(named)
         self._settings = self._with_the_options(found)
         self._told = False  # that the file allows changes, and this server does not
 
@@ -227,6 +239,11 @@ class FileServerInUse:
         """What counts now."""
         return self._settings
 
+    @property
+    def why_off(self) -> str:
+        """Why no change is allowed, if it is not that the user said so: half a sentence, or ""."""
+        return "" if self._settings.allow_writes or self._allow_writes is False else self._why_off
+
     def look(self) -> FileServerSettings:
         """What counts from now on. It reads the file, and says in the log what changed."""
         seen = self._digest()
@@ -234,14 +251,19 @@ class FileServerInUse:
             return self._settings
         self._seen = seen
         try:
-            found = _file_server_at(self._file) or FileServerSettings()
+            in_the_file = _file_server_at(self._file)
         except ConfigError as error:  # it is in the log already
             if not isinstance(error, CorruptFileError):
                 self._seen = UNREADABLE  # so that the next look reads it again
             _LOG.info("settings: this server goes on as it was, and reads the file again when it changes")
             return self._settings
-        now, before = self._with_the_options(found), self._settings
-        if before.allow_writes and not now.allow_writes:
+        now, before = self._with_the_options(in_the_file or FileServerSettings()), self._settings
+        if in_the_file is not None:
+            self._why_off = ""
+        if before.allow_writes and not now.allow_writes and in_the_file is None:
+            self._why_off = _GONE
+            _LOG.warning("AI clients cannot change the stage any more: there is no file %s now", self._file)
+        elif before.allow_writes and not now.allow_writes:
             _LOG.info(
                 "AI clients cannot change the stage any more: allow_writes of file_server is off in %s",
                 self._file,

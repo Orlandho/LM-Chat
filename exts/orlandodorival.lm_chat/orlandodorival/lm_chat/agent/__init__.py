@@ -16,6 +16,7 @@ from .approval import (
 from .earlier_tries import EarlierTries
 from .events import (
     AgentEvent,
+    AnotherModelAnswered,
     CutBy,
     HistoryShortened,
     RetryScheduled,
@@ -44,6 +45,7 @@ __all__ = [
     "AgentEvent",
     "AgentLoop",
     "AgentSettings",
+    "AnotherModelAnswered",
     "ApprovalDecision",
     "ApprovalGate",
     "ApprovalRequest",

@@ -26,7 +26,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, HALFWAY_TEXT
 from orlandodorival.lm_chat.app.chat import ChatController
 from orlandodorival.lm_chat.app.history import ChatSession, HistoryStore
 from orlandodorival.lm_chat.app.log_view import LogView
@@ -116,6 +116,9 @@ class PlanView(LogView):
 
     def turn_stopped(self) -> None:
         self.plan.turn_stopped()
+
+    def show_notice(self, text: str) -> None:
+        self.plan.notice(text)
 
     def show_messages(self, messages: Sequence[Message]) -> None:
         self.plan.show_messages(messages)
@@ -237,6 +240,33 @@ def test_the_folded_line_says_what_the_calls_did(steps: list[tuple[str, bool]], 
     item = _steps(*steps)
     assert item.shape is Shape.STEPS
     assert item.title(WIDE) == title
+
+
+HALFWAY = "Error: op #1 failed: no; the rollback FAILED, so the stage may be partly changed"
+
+
+def test_a_change_that_stopped_halfway_did_change_the_stage() -> None:
+    result = result_blocks(_result("apply_scene_ops", HALFWAY, failed=True))
+    (item,) = items_of([call_block(_call("apply_scene_ops")), *result])
+    assert item.title(WIDE) == "Changed the stage, 1 step, 1 failed"
+
+
+async def test_the_user_is_told_of_a_change_that_stopped_halfway() -> None:
+    """The model is told, and may say nothing. The folded line looked as if nothing had happened."""
+    error = ToolExecutionError(HALFWAY.removeprefix("Error: "))
+    scripts = [tool_round(("c1", name, "{}")) for name in ("apply_scene_ops", "mcp__docs__find")]
+    tools = [
+        FakeTool("apply_scene_ops", ToolEffect.WRITE, error=error),
+        FakeTool("mcp__docs__find", ToolEffect.EXTERNAL, error=error),  # another program can say anything
+    ]
+    paper, _ = await _chat(*scripts, text_round("Done."), tools=tools)
+    assert paper.lines() == [
+        "card: Make the table higher",
+        "steps: Changed the stage, 1 step, 1 failed",
+        f"text: Note: {HALFWAY_TEXT}",
+        "steps: Tried to use docs, 1 step, 1 failed",
+        "text: Done.",
+    ]
 
 
 def test_the_line_gets_shorter_with_the_window_and_keeps_the_numbers() -> None:
@@ -739,13 +769,14 @@ def test_a_long_saved_chat_opens_with_its_newest_turns_only() -> None:
 
 
 def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
-    """CI cannot run it, so this counts in its source what it creates for each shape."""
+    """CI cannot run it, so this counts in its source what it creates for each shape, without spacers."""
     tree = ast.parse((PACKAGE_DIR / "kit" / "window.py").read_text(encoding="utf-8"))
     made: dict[str, int] = {}
     for owner in (node for node in tree.body if isinstance(node, ast.ClassDef)):
         for method in (node for node in owner.body if isinstance(node, ast.FunctionDef)):
             calls = [ast.unparse(node.func) for node in ast.walk(method) if isinstance(node, ast.Call)]
-            widgets = [name for name in calls if name.startswith("ui.") and name != "ui.Percent"]
+            widgets = [name for name in calls if name.startswith("ui.")]
+            widgets = [name for name in widgets if name not in ("ui.Percent", "ui.Spacer")]
             made[f"{owner.name}.{method.name}"] = len(widgets)
     label = made["_Text._draw_label"]
     assert made["_Text.__init__"] == 0

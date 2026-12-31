@@ -29,12 +29,14 @@ from orlandodorival.lm_chat.domain import (
     ConfigError,
     Message,
     ProviderError,
+    ProviderErrorCause,
     ProviderErrorKind,
     StreamError,
     ToolCall,
     ToolEffect,
 )
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.base import CUT_OFF
 from orlandodorival.lm_chat.tools.mcp import McpServerState
 
 HOST, MODEL = "gpu.example:8000", "qwen-3"
@@ -98,7 +100,7 @@ def test_no_kind_of_error_is_forgotten() -> None:
     ("error", "fix", "text"),
     [
         (NoModelsError("lists no models"), Tab.MODEL, f"{HOST} answered, but it has no model"),
-        (NoProfileError("not defined"), Tab.MODEL, "a provider that they do not have"),
+        (NoProfileError("not defined"), Tab.MODEL, "it cannot use the provider that the settings name"),
         (ConfigError("settings.json is not valid JSON"), None, "cannot use its settings"),
         (RuntimeError("a bug"), None, "could not start"),
     ],
@@ -133,7 +135,72 @@ def test_the_settings_say_that_a_provider_is_not_there() -> None:
             f"{HOST} wants a key, and there is none.",
             Tab.MODEL,
         ),
-        (StreamError(KIND.AUTH, SAID, 402), SERVER, f"{HOST} wants a payment before it answers.", None),
+        (
+            StreamError(KIND.AUTH, SAID, 402, cause=ProviderErrorCause.NO_CREDIT),
+            SERVER,
+            f"{HOST} wants a payment before it answers: look there at your credit",
+            None,
+        ),
+        (
+            StreamError(KIND.RATE_LIMIT, SAID, 429, cause=ProviderErrorCause.NO_CREDIT),
+            SERVER,
+            f"{HOST} wants a payment before it answers: look there at your credit",
+            None,
+        ),
+        (
+            StreamError(KIND.AUTH, SAID, 401, cause=ProviderErrorCause.NOT_ALLOWED),
+            SERVER,
+            f'{HOST} does not allow this request for the model "{MODEL}"',
+            Tab.MODEL,
+        ),
+        (
+            StreamError(KIND.BAD_REQUEST, SAID, 400, cause=ProviderErrorCause.NO_TOOLS),
+            SERVER,
+            f'The model "{MODEL}" cannot use tools at {HOST}, and LM Chat works with them: choose another',
+            Tab.MODEL,
+        ),
+        (
+            StreamError(KIND.RATE_LIMIT, SAID, 429, retry_after_s=36.2),
+            SERVER,
+            f"{HOST} takes no more requests now: wait 37 seconds, or look at your limits there.",
+            None,
+        ),
+        (
+            StreamError(KIND.RATE_LIMIT, SAID, 429, retry_after_s=1),
+            SERVER,
+            "wait 1 second, or",
+            None,
+        ),
+        (
+            StreamError(KIND.RATE_LIMIT, SAID, 429, retry_after_s=130),
+            SERVER,
+            "wait 3 minutes, or",
+            None,
+        ),
+        (
+            StreamError(KIND.RATE_LIMIT, SAID, 429, retry_after_s=86_400),
+            SERVER,
+            "wait 24 hours, or",
+            None,
+        ),
+        (
+            StreamError(KIND.AUTH, SAID, 403),
+            SERVER,
+            f'{HOST} does not allow this request for the model "{MODEL}": look there',
+            Tab.MODEL,
+        ),
+        (
+            StreamError(KIND.PROTOCOL, f"{CUT_OFF}: stream ended before the response was complete"),
+            SERVER,
+            f'The answer of the model "{MODEL}" stopped halfway: {HOST} ended the connection',
+            None,
+        ),
+        (
+            StreamError(KIND.TIMEOUT, f"{CUT_OFF}: request to {HOST} timed out"),
+            SERVER,
+            f'The answer of the model "{MODEL}" stopped halfway: {HOST} ended the connection',
+            Tab.MODEL,  # how long to wait is there
+        ),
         (
             StreamError(KIND.NETWORK, f"cannot reach {HOST} (ClientConnectorError)"),
             SERVER,
@@ -252,6 +319,19 @@ def test_the_mcp_servers_that_did_not_start() -> None:
     assert len(many.detail.splitlines()) == 7
 
 
+def test_the_mcp_servers_that_stopped() -> None:
+    """They have tools, so they ran."""
+    up, down = McpServerState("up", True, 3), McpServerState("down", False, 0, "skipped: why")
+    stopped = McpServerState("notes", False, 2)
+    one = mcp_problem((up, stopped))
+    assert one is not None
+    assert one.text == 'The MCP server "notes" stopped, and LM Chat starts it again when the AI needs it.'
+    assert one.detail == "notes: it does not run"
+    both = mcp_problem((up, stopped, down))
+    assert both is not None
+    assert both.text == '2 MCP servers do not run, so the AI goes on without their tools: "notes", "down".'
+
+
 def test_an_mcp_server_that_is_still_starting_is_no_problem() -> None:
     up, down = McpServerState("up", True, 3), McpServerState("down", False, 0, "skipped: why")
     slow = McpServerState("slow\n", False, 0, starting=True)
@@ -277,7 +357,7 @@ def test_a_server_is_only_its_host() -> None:
     server = ModelServer.of(ProviderProfile("P", config, MODEL))
     assert server == ModelServer("gpu.example:8443", MODEL, has_key=True)
     plain = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://localhost:1234/v1")
-    assert ModelServer.of(ProviderProfile("P", plain)) == ModelServer("localhost:1234")
+    assert ModelServer.of(ProviderProfile("P", plain)) == ModelServer("localhost:1234", is_own=True)
 
 
 def test_a_repr_does_not_show_what_comes_from_outside() -> None:

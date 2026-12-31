@@ -47,9 +47,11 @@ def rebase(
     conflicts: list[Path] = []
     merged = cast("AppSettings", _merged(before, mine, theirs, (), conflicts))
     names = {profile.name for profile in merged.profiles}
-    if merged.active_profile not in names:  # one side chose a profile that the other one took out
+    is_a_mistake = merged.active_profile == theirs.active_profile and not theirs.has_profile  # of the file
+    if merged.active_profile not in names and not is_a_mistake:
+        # One side chose a profile that the other one took out.
         merged = replace(merged, active_profile=theirs.active_profile)
-        if theirs.active_profile not in names:
+        if theirs.active_profile not in names and theirs.has_profile:
             merged = merged.with_profile(theirs.profile())
         conflicts.append(("active_profile",))
     return merged, tuple(conflicts)

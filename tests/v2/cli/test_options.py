@@ -95,9 +95,13 @@ def test_profile_key(name: str, key: str) -> None:
     assert profile_key(name) == key
 
 
-def test_missing_settings_file_gives_the_builtin_profiles(tmp_path: Path) -> None:
+def test_missing_settings_file_gives_the_builtin_profiles(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It says so: the name can have a typing error (LMCHAT-167)."""
     settings = resolve_settings(_parse("--settings", str(tmp_path / "none.json")))
     assert settings.profile().name == "LM Studio"
+    assert "--settings names a file that does not exist, and the built-in settings" in caplog.text
 
 
 def test_provider_from_the_file_or_the_builtins(tmp_path: Path) -> None:

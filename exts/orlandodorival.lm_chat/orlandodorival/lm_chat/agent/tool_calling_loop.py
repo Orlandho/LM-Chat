@@ -94,7 +94,7 @@ from ..domain.events import (
 )
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
-from ..providers.base import ChatProvider, ChatRequest
+from ..providers.base import ChatProvider, ChatRequest, is_another_model
 from ..scene.gateway import SceneGateway
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
@@ -112,6 +112,7 @@ from ._window import WindowWatch, fills_window
 from .approval import ApprovalGate
 from .events import (
     AgentEvent,
+    AnotherModelAnswered,
     CutBy,
     HistoryShortened,
     RetryScheduled,
@@ -242,6 +243,7 @@ class ToolCallingAgentLoop(AgentLoop):
             approval_timeout_s=settings.budgets.approval_timeout_s,
             on_call=on_call,
         )
+        self._other_models: set[str] = set()  # that answered in place of the one of the settings
         self._specs = self._executor.specs
         self._effects = self._executor.effects
         self._window = WindowWatch(ask, self._effects)
@@ -370,6 +372,7 @@ class ToolCallingAgentLoop(AgentLoop):
         | ReasoningDelta
         | RetryScheduled
         | TemperatureLeftOut
+        | AnotherModelAnswered
         | HistoryShortened
         | Done
         | StreamError,
@@ -434,7 +437,14 @@ class ToolCallingAgentLoop(AgentLoop):
     async def _request(
         self, request: ChatRequest
     ) -> AsyncGenerator[
-        TextDelta | ReasoningDelta | ToolCallDelta | RetryScheduled | TemperatureLeftOut | Done | StreamError,
+        TextDelta
+        | ReasoningDelta
+        | ToolCallDelta
+        | RetryScheduled
+        | TemperatureLeftOut
+        | AnotherModelAnswered
+        | Done
+        | StreamError,
         None,
     ]:
         """Send ``request``, again if it fails before any output with a temporary error (``_retry``).
@@ -451,6 +461,8 @@ class ToolCallingAgentLoop(AgentLoop):
                         error = event
                         break
                     has_output = True
+                    if isinstance(event, Done) and self._is_news(event.model, request.model):
+                        yield AnotherModelAnswered(request.model, event.model)
                     yield event
             if error is None:
                 return
@@ -471,6 +483,13 @@ class ToolCallingAgentLoop(AgentLoop):
             _log.warning("provider error (%s); retry %d in %g s", error.kind.value, retry, delay)
             yield RetryScheduled(retry, MAX_RETRIES, delay, error)
             await self._sleep(delay)
+
+    def _is_news(self, answered: str, asked: str) -> bool:
+        """Whether the server answered with a model that nobody asked for, and the user does not know yet."""
+        if not answered or answered in self._other_models or not is_another_model(answered, asked):
+            return False
+        self._other_models.add(answered)
+        return True
 
     async def _stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent, None]:
         """Forward the events up to the terminal one; contract breaches become StreamError.

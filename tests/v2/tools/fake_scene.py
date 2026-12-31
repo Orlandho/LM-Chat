@@ -122,6 +122,9 @@ class FakeScene(SceneGateway):
         return LAYER_STACK
 
     def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        self._maybe_fail()
+        if not ops:  # only whether a stage is open
+            return ()
         self.read_before.append(tuple(ops))
         if self.before_fails is not None:
             raise self.before_fails

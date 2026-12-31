@@ -45,6 +45,7 @@ from typing import NamedTuple, Protocol
 
 from ..agent.events import (
     AgentEvent,
+    AnotherModelAnswered,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
@@ -52,6 +53,7 @@ from ..agent.events import (
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
+    another_model_text,
     answer_notice,
     left_out_text,
     retry_text,
@@ -141,7 +143,7 @@ class Item:
 
     @property
     def widgets(self) -> int:
-        """How many omni.ui widgets the window makes for it, folded."""
+        """How many omni.ui widgets the window makes for it, folded, without the spacers."""
         if self.shape is Shape.CARD:
             return CARD_WIDGETS
         return 1 if self.message is None else answer_widgets(self.message)
@@ -172,7 +174,7 @@ def _steps(blocks: Iterable[Block]) -> Iterator[Step]:
         if started is None:
             steps.append(step)
         else:
-            steps[started] = replace(steps[started], failed=step.failed)
+            steps[started] = replace(steps[started], failed=step.failed, halfway=step.halfway)
     yield from steps
 
 
@@ -209,11 +211,14 @@ def _words(step: Step) -> _Words:
 
 
 def _did(steps: Sequence[Step]) -> str:
-    """What ``steps`` did, the stage first. What failed every time was only tried."""
+    """What ``steps`` did, the stage first.
+
+    What failed every time was only tried, unless it stopped halfway.
+    """
     worked: dict[_Words, bool] = {}
     for step in steps:
         words = _words(step)
-        worked[words] = worked.get(words, False) or step.failed is False
+        worked[words] = worked.get(words, False) or step.failed is False or step.halfway
     if _ON_THE_STAGE[ToolEffect.WRITE] in worked:  # that the model read the stage first goes without saying
         worked.pop(_ON_THE_STAGE[ToolEffect.READ], None)
     in_order = sorted(worked, key=lambda words: words not in _ON_THE_STAGE.values())
@@ -332,6 +337,8 @@ class TranscriptPlan:
             self.notice(retry_text(event))
         elif isinstance(event, TemperatureLeftOut):
             self.notice(left_out_text(event))
+        elif isinstance(event, AnotherModelAnswered):
+            self.notice(another_model_text(event))
         elif isinstance(event, HistoryShortened):
             self._round_over()  # what the request that did not fit had shown stays above the notice
             self.notice(shortened_text(event))
