@@ -37,7 +37,7 @@ what an AI can do with LM Chat today, and an AI may fix them later.
 | Scene | What it should do | Does it work? | Who made it |
 |---|---|---|---|
 | [Sliding door](interactive/sliding-door) | A door opens when a ball comes near and closes when it goes away | **No** | Gemma 4 12B, Qwen3.8 27B |
-| [Ball and dominoes](interactive/ball-and-dominoes) | A ball rolls down a ramp and knocks over five dominoes | **No.** There is only code, no scene | Gemma 4 12B |
+| [Ball and dominoes](interactive/ball-and-dominoes) | A ball rolls down a ramp and knocks over five dominoes | **No** | Gemma 4 12B |
 
 ## Open a scene
 
